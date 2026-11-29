@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { evaluate, evaluateRaid } from '../js/evaluate.js';
+import { evaluate, evaluateRaid, demonAway } from '../js/evaluate.js';
 
 try { os.setPriority(os.constants.priority.PRIORITY_LOW); } catch (e) { /* not allowed: run as is */ }
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,7 +28,7 @@ function ev(record, sim, spells) {
   assert(JSON.stringify([record, sim]) === before, 'the record or the sim was changed');
   sane(r, 'ev');
   for (const k of ['dps', 'simDps', 'pct', 'better', 'judged', 'dotsJudged', 'rate', 'costs', 'costNote', 'facts', 'spells', 'notes']) assert(k in r, 'missing ' + k);
-  for (let i = 1; i < r.costs.length; i++) assert(r.costs[i - 1].dps >= r.costs[i].dps, 'order of the costs');
+  for (let i = 1; i < r.costs.length; i++) assert(r.costs[i - 1].dps >= r.costs[i].dps || (i === 1 && r.costs[0].id === 'noDemon'), 'order of the costs');
   assert(r.costs.length <= 6, 'more than six costs');
   r.costs.forEach(c => assert(c.id && c.title && c.detail && Math.abs(c.dps * 10 - Math.round(c.dps * 10)) < 1e-6, 'a cost: ' + JSON.stringify(c)));
   assert(new Set(r.costs.map(c => c.id)).size === r.costs.length && new Set(r.facts.map(f => f.id)).size === r.facts.length, 'the same id twice');
@@ -100,11 +100,15 @@ step('a full fight: nothing to say', () => {
   const s = r.spells.find(x => x.key === 'shadowBolt'); assert(s.casts === 40 && s.simCasts === 30 && s.dmg === 40000 && near(s.share, 1) && !s.behind, s);
   assert(r.spells.find(x => x.key === 'corruption').behind && r.spells.find(x => x.key === 'corruption').casts === 0, 'a spell only the sim has');
 });
-step('idle half: what a second of casting did, scaled to the gap', () => {
+step('idle half: what a second of casting did, the same ahead of the sim and behind it', () => {
   const rec = new Fight(100).fill(50).done(), r = ev(rec, simOf({ dps: 1000, busy: 100 }));
-  assert(near(cost(r, 'idle').dps, 200) && fact(r, 'idle').warn && r.costNote.startsWith('Estimates. They overlap, and'), r.costs);
+  assert(near(cost(r, 'idle').dps, 200) && fact(r, 'idle').warn && r.costNote.startsWith('Estimates. They overlap, so do not add them up.'), r.costs);
   const s = ev(rec, simOf({ dps: 300, busy: 100 }));
-  assert(near(cost(s, 'idle').dps, 100) && s.costNote.includes('scaled down'), s.costs);
+  assert(near(cost(s, 'idle').dps, 200) && !/scaled/.test(s.costNote), s.costs);
+  // one DPS behind the sim, level, one ahead, far ahead: the same pauses cost the same
+  for (const d of [201, 200, 199, 120]) assert(JSON.stringify(ev(rec, simOf({ dps: d, busy: 100 })).costs) === JSON.stringify(r.costs), 'a sim of ' + d);
+  // two casts and long DoTs: a second of casting is not worth more than the time they were spread over
+  const few = new Fight(100).now('corruption').now('immolate'); for (let t = 3; t < 60; t += 3) few.hit('corruption', t, 300, { tick: true }); const fr = ev(few.done(), simOf({ dps: 600, busy: 100 })); assert(cost(fr, 'idle').dps <= 600, fr.costs);
   const b = ev(rec, simOf({ dps: 100, busy: 100 })); assert(near(cost(b, 'idle').dps, 200) && !b.costNote.includes('scaled') && b.better === 0, 'ahead of the sim: not scaled');
   const i = ev(rec, simOf({ dps: 1000, busy: 60 })); assert(near(cost(i, 'idle').dps, 40), 'the sim waits too');
   const l = ev(rec, simOf({ dps: 1000, dur: 200, busy: 200 - 80 })); assert(near(cost(l, 'idle').dps, 40), 'a sim of another length');
@@ -170,6 +174,10 @@ step('early recast: the exact ticks lost', () => {
   const lo = new Fight(100).fill(100).dot('corruption', [[0, 22, [0, 10]]]); lo.r.debuffs[0].id = 172; if (SPELLS.corruption.lowRanks) assert(fact(ev(lo.done()), 'early').you === '1 (1 tick lost)', 'a low rank lasts 12 s');
   return a.costs[0].title;
 });
+step('several targets: casting a DoT on each is not casting it too early', () => {
+  const ADD2 = { id: 61, inst: 1, name: 'Add', boss: false }, f = new Fight(100).fill(100).dot('corruption', [[0, 96, [0, 18, 36, 54, 72]]]).dot('corruption', [[2, 30, [2, 6, 12]]], ADD2).dot('corruption', [[4, 40, [4, 9, 22]]], { id: 60, inst: 2, name: 'Son of Flame', boss: false });
+  const r = ev(f.done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 96 } })); assert(r.dotsJudged && !cost(r, 'early:corruption') && !fact(r, 'early'), r.costs);
+});
 step('resisted or missed DoT casts are nobody\'s mistake', () => {
   const mk = missed => { const f = new Fight(100).fill(100).now('corruption', { t: 18, missed }).now('corruption', { t: 36, missed }).now('corruption', { t: 54, missed: false }); return f.dot('corruption', [[0, 18], [54, 72], [72, 100]]).done(); };
   const s = simOf({ dps: 3000, busy: 100, uptime: UP });
@@ -221,12 +229,23 @@ step('Life Taps', () => {
   assert(!cost(ev(mk(8, 300), s), 'taps') && !cost(ev(mk(2, 9000), s), 'taps') && !cost(ev(mk(8, 9000, 60), s), 'taps') && !fact(ev(mk(8, 9000, 60), s), 'mana'), 'no spare mana, no more than the sim, not known');
   assert(!cost(ev(mk(8, 1900), simOf({ dps: 3000, lifeTaps: 2, manaPerTap: 0 })), 'taps'));
 });
-step('the demon', () => {
-  const mk = (pet, dead) => { const f = new Fight(100).fill(100 - (dead || 0)); if (pet) f.hit('firebolt', 50, pet, { pet: 7 }); if (dead) f.r.deaths.push({ t: 100 - dead, until: 100 }); return f.done(); };
-  const s = simOf({ dps: 3000, busy: 100, petDmg: 10000 });
-  const a = ev(mk(4000), s); assert(near(cost(a, 'demon').dps, 60) && fact(a, 'demon').warn && near(a.rate, 400), a.costs);
-  assert(!cost(ev(mk(7500), s), 'demon') && !cost(ev(mk(4000, 8), s), 'demon'));
-  const z = ev(mk(0), s); assert(!cost(z, 'demon') && noted(z, 'no damage of a demon'), z.notes);
+step('the demon: standing still costs what the sim\'s demon does in that time', () => {
+  // it hits every 2 s, but for a while (away: t => true); hits: how hard
+  const mk = (away, hit, o, dead) => { const T = (o && o.dur) || 150, f = new Fight(T, o).fill(T - (dead || 0)); for (let t = 2; t <= T; t += 2) if (!away(t)) f.hit('firebolt', t, hit, { pet: 7 }); if (dead) f.r.deaths.push({ t: T - dead, until: T }); return f.done(); };
+  const s = simOf({ dps: 600, dur: 150, busy: 150, petDmg: 15000 });
+  const a = ev(mk(t => t > 60 && t < 86, 200), s); assert(near(cost(a, 'demon').dps, 100 * 26 / 150) && cost(a, 'demon').detail.includes('26.0 s') && fact(a, 'demon').warn && fact(a, 'demonAway').you.startsWith('26.0 s') && !noted(a, 'hit for less'), [a.costs, a.facts]);
+  for (const d of [a.dps - 1, a.dps + 1]) assert(near(cost(ev(mk(t => t > 60 && t < 86, 200), Object.assign({}, s, { dps: d })), 'demon').dps, cost(a, 'demon').dps), 'ahead or behind');
+  const half = ev(mk(t => t > 60 && t < 86, 400), s); assert(cost(half, 'demon') && near(cost(half, 'demon').dps, cost(a, 'demon').dps), 'also a demon that did as much as the sim\'s');
+  const full = ev(mk(() => false, 200), s); assert(!cost(full, 'demon') && !fact(full, 'demonAway') && !fact(full, 'demon').warn, full.costs);
+  const low = ev(mk(() => false, 100), s); assert(!cost(low, 'demon') && fact(low, 'demon').warn && noted(low, 'It attacked all the time but hit for less (buffs, armor or talents)') && !low.costNote.includes('luck'), [low.costs, low.notes, low.costNote]);
+  const log = ev(mk(() => false, 200, { petHits: { first: 1, last: 149, gaps: [{ from: 20, to: 25 }, { from: 50, to: 80 }] } }), s); assert(cost(log, 'demon').detail.includes('30.0 s'), log.costs);
+  const late = ev(mk(() => false, 200, { petHits: { first: 20, last: 149, gaps: [{ from: 0, to: 20 }] } }), s); assert(cost(late, 'demon').detail.includes('20.0 s'), 'not twice');
+  const dead = ev(mk(t => t > 120, 200, null, 30), s); assert(!cost(dead, 'demon') && cost(dead, 'dead'), 'it went down with you');
+  const one = ev((() => { const f = new Fight(150).fill(150).hit('firebolt', 50, 4000, { pet: 7 }); return f.done(); })(), s); assert(!cost(one, 'demon') && noted(one, 'too few of its attacks'), one.notes);
+  assert(demonAway({ dur: 100, petHits: null, dmg: null }, []).known === false && demonAway({}, []).seconds === 0);
+  const z = ev(new Fight(150).fill(150).done(), s); assert(!cost(z, 'demon') && !cost(z, 'noDemon') && noted(z, 'no damage of a demon'), z.notes);
+  const none = ev(new Fight(150).fill(75).done(), Object.assign({}, s, { demonMissing: true })); assert(none.costs[0].id === 'noDemon' && near(none.costs[0].dps, 100) && none.costs[1].id === 'idle' && noted(none, 'Your build needs a demon') && !noted(none, 'no damage of a demon') && fact(none, 'demon').warn, none.costs);
+  const bare = ev(new Fight(150).fill(150).done(), Object.assign({}, s, { petDmg: 0, demonMissing: true })); assert(bare.costs[0].id === 'noDemon' && bare.costs[0].dps === 0, bare.costs);
 });
 step('wipe, long fight, warnings', () => {
   const r = ev(new Fight(100, { kill: false, warnings: ['odd'], skipped: 1 }).fill(100).done(), simOf({ dur: 60, busy: 60 })); assert(noted(r, 'A wipe') && noted(r, 'very long') && noted(r, 'could not be read') && r.judged);
@@ -311,7 +330,7 @@ step('small rows are left out, six at most', () => {
   const r = ev(new Fight(100).fill(99.6).done(), simOf({ dps: 3000, busy: 100 })); assert(!r.costs.some(c => c.dps < Math.max(1, 0.002 * r.dps)), r.costs);
   const f = new Fight(100).now('lifeTap', { target: null }).now('lifeTap', { target: null }).now('lifeTap', { target: null }).now('lifeTap', { target: null }).fill(40).bar('shadowBolt', 2, { stopped: true }).hit('firebolt', 3, 100, { pet: 7 }).dot('corruption', [[0, 20, [0, 6]]]).dot('immolate', [[0, 15, [0, 4]]]); f.r.mana.push({ t: 99, mana: 5000, max: 9000 }); f.r.deaths.push({ t: 80, until: 100 });
   const m = ev(f.done(), simOf({ dps: 5000, busy: 100, petDmg: 9000, uptime: { corruption: 95, immolate: 95, baneOfAgony: 95, curseOfElements: 0 } })); assert(m.costs.length === 6, m.costs.map(c => c.id));
-  const sc = ev(f.done(), simOf({ dps: 200, busy: 100, petDmg: 9000, uptime: { corruption: 95, immolate: 95, baneOfAgony: 95 } })); const sum = sc.costs.reduce((x, c) => x + c.dps, 0); assert(sum <= sc.simDps - sc.dps + 0.4 && sc.costs.every(c => c.dps >= 1), [sum, sc.costs]);
+  const sc = ev(f.done(), simOf({ dps: 200, busy: 100, petDmg: 9000, uptime: { corruption: 95, immolate: 95, baneOfAgony: 95 } })); assert(sc.costs.every(c => c.dps >= 1 && (!cost(m, c.id) || near(cost(m, c.id).dps, c.dps))), [m.costs, sc.costs]);
 });
 step('odd names and keys from the log are only text', () => {
   const f = new Fight(100).fill(100).hit('__proto__', 5, 10).hit('constructor', 5, 10).hit('<b>x</b>', 5, 10).dot('toString', [[0, 50]]); const r = ev(JSON.parse(JSON.stringify(f.done())), simOf()); assert(r.spells.length >= 3);
@@ -399,7 +418,8 @@ function recordOf(r, dur) {
     if (l.mana != null && l.type === 'cast') f.r.mana.push({ t: l.t, mana: l.mana, max: 9000 });
   });
   // what the log does not hold (the demon's swings)
-  if (r.total - sum > 1) f.hit(r.petDmg > 0 ? 'petMelee' : 'other', dur / 2, r.total - sum, { pet: r.petDmg > 0 ? 7 : null });
+  if (r.total - sum > 1 && r.petDmg > 0) { const n = Math.floor(dur / 2); for (let i = 0; i < n; i++) f.hit('petMelee', 1 + 2 * i, (r.total - sum) / n, { pet: 7 }); }
+  else if (r.total - sum > 1) f.hit('other', dur / 2, r.total - sum);
   f.r.mana.push({ t: dur, mana: r.endMana, max: 9000 });
   for (const k of Object.keys(r.auras)) {
     const key = upKey(k);
@@ -435,7 +455,7 @@ if (WL) {
       const { cfg, sim } = setup(b), one = WL.simulateOnce(b, 'orc', cfg, { seed: 3, duration: DUR, log: true }), rec = recordOf(one, DUR);
       rec.casts = rec.casts.filter(c => c.t < DUR / 2); rec.dmg = rec.dmg.filter(d => d.t < DUR / 2 + 10);
       const f = new Fight(DUR); Object.assign(f.r, rec); const r = ev(f.done(), sim), sum = r.costs.reduce((s, c) => s + c.dps, 0);
-      assert(cost(r, 'idle') && r.costs[0].id === 'idle' && sum <= sim.dps - r.dps + 0.4 && fact(r, 'idle').warn, b.key + ' ' + JSON.stringify(r.costs));
+      assert(cost(r, 'idle') && r.costs[0].id === 'idle' && cost(r, 'idle').dps <= 1.35 * (sim.dps - r.dps) && cost(r, 'idle').dps >= 0.6 * (sim.dps - r.dps) && fact(r, 'idle').warn, b.key + ' ' + JSON.stringify(r.costs));
       out.push(b.key + ' ' + Math.round(sum) + ' of ' + Math.round(sim.dps - r.dps));
     }
     return out.join(', ');

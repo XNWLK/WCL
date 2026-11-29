@@ -482,6 +482,9 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   const clip = (list) => list
     .map(({ start, end, ...more }) => ({ start: round(Math.max(0, start)), end: round(Math.min(dur, end)), ...more }))
     .filter((iv) => iv.end > iv.start);
+  // a buff used up in the moment it came (Amplify Curse by its curse) keeps its moment; Amplify Curse also one just before the pull
+  const moments = (list, key) => list.filter((iv) => iv.end - iv.start <= 0.0005 && Number.isFinite(iv.start) && iv.start >= (key === 'amplifyCurse' ? -PRE_SEC : 0) && iv.end <= dur)
+    .map((iv) => { const t = round(Math.max(0, iv.start)); return { start: t, end: t }; });
   const debuffs = [];
   for (const g of groups.values()) {
     const intervals = clip(g.intervals);
@@ -584,9 +587,11 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   if (auras.known) auras.at = Math.abs(combatant.ts - fight.start) <= 5000 ? 'pull' : 'run';
   for (const b of buffMap.values()) {
     if (b.open !== null) b.intervals.push({ start: b.open, end: dur });
-    const intervals = clip(b.intervals);
+    const intervals = clip(b.intervals), short = moments(b.intervals, b.key);
+    if (b.key === 'amplifyCurse') for (const iv of b.intervals) if (iv.start < 0 && iv.end <= 0 && iv.end >= -PRE_SEC && iv.end > iv.start) short.push({ start: 0, end: 0 });
+    if (!intervals.length && !short.length) continue;
+    buffs.push({ id: b.id, name: b.name, key: b.key, intervals: short.length ? [...intervals, ...short].sort((x, y) => x.start - y.start || x.end - y.end) : intervals });
     if (!intervals.length) continue;
-    buffs.push({ id: b.id, name: b.name, key: b.key, intervals });
     auras.list.push({ id: b.id, name: b.name, share: share(intervals), atPull: intervals[0].start === 0, stacks: Math.max(b.most, b.stacks) });
   }
 

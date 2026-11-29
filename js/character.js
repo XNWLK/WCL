@@ -267,6 +267,28 @@ function fromSpells(ev, pet, sac) {
   return { key: 'demo_pact_succ_sb', sure: false, nothing: true };
 }
 
+// Auras that only come with a demon that is out.
+const DEMON_AURAS = new Set([23759, 23760, 23761, 23762, 23785, 25228, 412732, 412735, 1243120, 425464]);
+const DEMON_AURA_NAMES = new Set(['master demonologist', 'soul link', 'demonic knowledge', 'demonic pact']);
+const DEMON_LEAST = 20;                                           // seconds: in a shorter fight a demon may not have hit yet
+/**
+ * The demon was forgotten: the build has one and the log says there was none. Only when the log can tell: talents and buffs
+ * are known, no sacrifice and no aura of a demon is among them, nothing a demon did is in the log, and either the log lists
+ * no demon of this player for the fight, or other fights of the same report (others) do hold its damage, so that its events
+ * are not simply missing.
+ */
+function demonForgotten(record, build, talents, pet, sac, others) {
+  if (!build.pet || pet || sac || !talents || (talents.demonicSacrifice && !talents.demonicPact)) return false;
+  if (!isObj(record.auras) || record.auras.known !== true || !(Number(record.dur) >= DEMON_LEAST)) return false;
+  const dmg = Array.isArray(record.dmg) ? record.dmg.filter(isObj) : [], hits = isObj(record.petHits) ? record.petHits : {};
+  if (!dmg.length || dmg.some((d) => d.pet !== null && d.pet !== undefined) || (isObj(record.totals) && Number(record.totals.pet) > 0) || Number.isFinite(hits.first)) return false;
+  const info = isObj(record.combatant) && Array.isArray(record.combatant.auras) ? record.combatant.auras : [];
+  const auras = [...info, ...(Array.isArray(record.auras.list) ? record.auras.list : []), ...(Array.isArray(record.buffs) ? record.buffs : [])].filter(isObj);
+  if (auras.some((a) => DEMON_AURAS.has(toNum(a.id)) || (typeof a.name === 'string' && DEMON_AURA_NAMES.has(a.name.trim().toLowerCase())))) return false;
+  const listed = Array.isArray(record.pets) && record.pets.length > 0;
+  return !listed || others.some((r) => isObj(r.totals) && Number(r.totals.pet) > 0);
+}
+
 const PET_NAME = { imp: 'Imp', succubus: 'Succubus', felhunter: 'Felhunter', voidwalker: 'Voidwalker' };
 
 /**
@@ -319,7 +341,8 @@ export function guessCharacter(record, { records } = {}) {
   if (!sure.race) notes.push('Your race is not known from the log: the sim uses no racial ability.');
 
   if (pet && pet !== 'other' && build.pet !== pet) notes.push(`Your ${pet === 'succubus' && ev.incubus ? 'Incubus' : PET_NAME[pet]} was out; ${build.name} is played with ${build.pet ? 'the ' + PET_NAME[build.pet] : 'no demon'} in the sim${talents ? ' by default, here with yours' : ''}.`);
-  if (!pet && build.pet && ev.seconds >= 30) notes.push(`No demon did damage; the sim's ${build.name} has the ${PET_NAME[build.pet]} out${talents ? ' by default, here none' : ''}.`);
+  const forgotten = demonForgotten(mine, build, talents, pet, sac, (Array.isArray(records) ? records : []).filter(same));
+  if (!pet && build.pet && ev.seconds >= 30 && !forgotten) notes.push(`No demon did damage; the sim's ${build.name} has the ${PET_NAME[build.pet]} out${talents ? ' by default, here none' : ''}.`);
 
   const lv = levelOf(mine);
   if (lv.text) notes.push(lv.text);
@@ -338,7 +361,7 @@ export function guessCharacter(record, { records } = {}) {
   notes.push(...buffNotes);
 
   return { buildKey: key, buildName: build.name, talents, race, gear: null, gearMode: gearKnown ? 'log' : 'preBis', items: gearKnown ? items : null,
-    buffMode, buffs, buffNotes, pet: pet === 'other' ? null : pet, sacrifice: sac || (talents && talents.demonicSacrifice && ev.seconds >= 30 && build.sacrifice !== pet ? build.sacrifice : null), sure, notes };
+    buffMode, buffs, buffNotes, pet: forgotten ? build.pet : pet === 'other' ? null : pet, demonMissing: forgotten, sacrifice: sac || (talents && talents.demonicSacrifice && ev.seconds >= 30 && build.sacrifice !== pet ? build.sacrifice : null), sure, notes };
 }
 
 function buffNotesOf(mode, buffs) {
@@ -367,6 +390,7 @@ export function makeCharacter(overrides, base) {
   out.sure.talents = !!out.talents && (o.talents !== undefined || !!out.sure.talents);
   if (chosen) out.sure.build = true;
   for (const f of ['pet', 'sacrifice']) if (o[f] !== undefined) out[f] = PET_NAME[o[f]] ? o[f] : null;
+  out.demonMissing = b.demonMissing === true && !!out.talents && out.pet !== null && out.pet === b.pet;
   const modeOk = (m) => GEAR_MODES.some(([k]) => k === m);
   const gear = isObj(o.gear) ? o.gear : o.gear === undefined && isObj(b.gear) ? b.gear : null;
   if (gear) {
@@ -392,7 +416,7 @@ export function makeCharacter(overrides, base) {
 /** What the sim needs of a character, in a fixed order (also the cache key). */
 export function simCharacter(character) {
   const c = makeCharacter({}, character), out = { buildKey: c.buildKey, race: c.race, gearMode: c.gearMode };
-  if (c.talents) { out.talents = c.talents; out.pet = c.pet; out.sacrifice = c.sacrifice; }
+  if (c.talents) { out.talents = c.talents; out.pet = c.pet; out.sacrifice = c.sacrifice; if (c.demonMissing) out.demonMissing = true; }
   if (c.buffMode === 'log') out.buffs = simBuffs(c.buffs);
   if (c.gearMode === 'custom') out.gear = c.gear;
   if (c.gearMode === 'log') out.items = c.items.map((i) => ({ id: Number(i && i.id) || 0, enchant: Number(i && i.enchant) || 0, ilvl: Number(i && i.ilvl) || 0 })).sort((x, y) => x.id - y.id || x.enchant - y.enchant);

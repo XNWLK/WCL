@@ -215,6 +215,12 @@ async function loadFights(uids) {
   }
 }
 
+// Every loaded fight of one player of a report.
+function recordsOf(rep, player) {
+  const out = [];
+  rep.fights.forEach(function (f) { const r = recordCache.get(recordKey(rep, player, f.uid)); if (r) out.push(r); });
+  return out;
+}
 function recordKey(rep, player, uid) { return rep.code + '|' + player + '|' + uid; }
 
 function progressText(p) {
@@ -507,13 +513,13 @@ async function loadCompare(x, api, rep, who, uid) {
     }
     const noSim = simWhyNot(record), b = { record: record, sim: null, ev: evaluate(record, null, SPELLS), A: null, review: null, guess: null };
     m.entry = b;
-    const sameWho = rep === state.rep && who === state.player.id;
+    const sameWho = rep === state.rep && who === state.player.id, own = sameWho ? state.list.find(function (y) { return y.record.uid === uid; }) : null;
     m.again = sameWho ? function () { loadCompare(x, api, rep, who, uid); } : null;      // same player: a changed character counts for both
     m.state = 'done';
     m.text = noSim || 'The sim plays the other fight…';
     again();
     if (noSim) return;
-    b.guess = guessCharacter(record, { records: [record] });
+    b.guess = sameWho && own ? guessOf(own) : guessCharacter(record, { records: recordsOf(rep, who) });   // the same character as in the main view
     const character = sameWho ? makeCharacter(state.edits, b.guess) : makeCharacter({}, b.guess);
     b.sim = await simclient.simulate({ record: record, character: character, signal: m.stop.signal }, function (p) { if (here()) { const t = 'The sim plays the other fight… ' + Math.round(100 * p) + '%'; if (t !== m.text) { m.text = t; if (x === state.current && state.view) state.view.sayCompare(); } } });
     if (!here()) return;

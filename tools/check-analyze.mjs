@@ -54,9 +54,9 @@ function checkA(A, record) {
   A.focus.forEach(f => assert(f.id && f.title && f.title.length <= 70 && f.detail.length > 10 && f.detail.length <= 300 && f.times.length <= 12 && f.times.every((t, i) => !i || f.times[i - 1] <= t) && (f.dps === null || f.dps > 0), f));
   assert(new Set(A.focus.map(f => f.id)).size === A.focus.length, 'the same focus twice');
   const val = f => (f.dps === null ? -1 : f.dps);
-  for (let i = 1; i < A.focus.length; i++) assert(val(A.focus[i - 1]) >= val(A.focus[i]), 'order of focus');
+  for (let i = 1; i < A.focus.length; i++) assert(val(A.focus[i - 1]) >= val(A.focus[i]) || (i === 1 && A.focus[0].id === 'noDemon'), 'order of focus');
   A.good.forEach(g => assert(typeof g === 'string' && g.length <= 160));
-  [...A.scores.map(s => s.text), ...A.focus.map(f => f.title + ' ' + f.detail), ...A.good, ...A.notes, ...Object.values(A.why), A.split ? A.split.text : '', A.luck ? A.luck.text : ''].forEach(t => assert(!INTERNAL.test(t), 'wording: ' + t));
+  [...A.scores.map(s => s.text), ...A.focus.map(f => f.title + ' ' + f.detail), ...A.good, ...A.notes, ...Object.values(A.why), A.costNote, ...(A.split ? A.split.reasons.concat(A.split.text) : ['']), A.luck ? A.luck.text : ''].forEach(t => assert(!INTERNAL.test(t), 'wording: ' + t));
   if (record && record.dur > 0 && A.phases.length) { assert(A.phases[0].from === 0 && near(A.phases[A.phases.length - 1].to, record.dur, 1e-6)); A.phases.forEach(p => assert(p.to > p.from && (p.active === null || (p.active >= 0 && p.active <= 1)), p)); }
 }
 const score = (A, id) => A.scores.find(s => s.id === id).score;
@@ -206,16 +206,26 @@ step('a death, stopped casts', () => {
   assert(B.stopped.length === 2 && B.stopped[0].t === 50 && near(B.stopped[0].seconds, 2) && B.stopped[1].name === 'Immolate' && focus(B, 'stopped').times.join() === '50,52' && score(B, 'activity') >= 95 && score(B, 'activity') <= 97, [B.stopped, B.focus, B.scores]);
   const r = new Fight(60).fill(60).done(); delete r.deaths; assert(score(an(r, simOf({ dur: 60 })), 'survival') === null);
 });
-step('together not more than what you were behind; what is left over gets no number', () => {
-  const f = new Fight(100).fill(50).buff('shadowTrance', [[5, 15], [20, 30], [31, 41]]), A = an(f.done(), simOf({ dps: 300, busy: 100 })), all = A.focus.reduce((s, x) => s + (x.dps || 0), 0);
-  assert(all <= 100.3 && A.focus[0].id === 'idle' && focus(A, 'proc:shadowTrance').dps === null && A.notes.some(n => n.includes('without a number')), A.focus);
+step('a cost keeps its size: ahead of the sim, level, behind it', () => {
+  const rec = new Fight(100).fill(50).buff('shadowTrance', [[5, 15], [20, 30], [31, 41]]).done(), rows = [3000, 300, 201, 200, 199, 120].map(d => JSON.stringify(an(rec, simOf({ dps: d, busy: 100 })).focus.map(x => [x.id, x.dps])));
+  assert(rows.every(x => x === rows[0]) && JSON.parse(rows[0])[0][0] === 'idle' && JSON.parse(rows[0])[0][1] === 200 && JSON.parse(rows[0])[1][1] > 0, rows);
 });
-step('where you and the sim parted: luck and play', () => {
-  const rec = new Fight(100).fill(100).done(), s = simOf({ dps: 500, busy: 100 });
-  const A = an(rec, s, reviewOf(100, 500, { replay: { ok: true, dps: 420, sd: 15, sorted: [], skipped: 1, reason: null, byKey: {} } })); assert(near(A.split.luck, -20) && near(A.split.play, 80) && A.split.text.includes('20 less') && A.split.text.includes('within normal luck') && A.split.text.includes('1 cast could not'), A.split);
-  const B = an(rec, s, reviewOf(100, 500, { replay: { ok: false, dps: 0, skipped: 9, reason: 'More than 5% of your casts could not be played.' } })); assert(B.split === null && B.why.split.startsWith('More than 5%'));
-  assert(an(rec, s).why.split && an(rec, null).why.split && an(rec, s, reviewOf(100, 500, { replay: { ok: false } })).why.split);
-  const C = an(rec, s, reviewOf(100, 500, { replay: { ok: true, dps: 300, sd: 15 } })); assert(C.split.text.includes('more than luck usually does') && C.split.luck === 100);
+step('where you and the sim parted: luck and play, only beyond their noise', () => {
+  const rec = new Fight(100).fill(100).done(), s = simOf({ dps: 500, busy: 100 }), run = (dps, o, r, sim) => an(r || rec, sim || s, reviewOf((r || rec).dur, 500, { replay: Object.assign({ ok: true, dps, sd: 15, sorted: [], skipped: 0, reason: null, notes: [], byKey: {} }, o) }));
+  const A = run(420, { skipped: 1 }); assert(near(A.split.luck, -20) && near(A.split.play, 80) && A.split.text.includes('20 less') && A.split.text.includes('within normal luck') && A.split.text.includes('1 cast could not') && A.split.text.includes('procs and misses') && A.split.playClear === null && !A.split.text.includes('what was cast and when'), A.split);
+  const B = run(0, { ok: false, reason: 'More than 5% of your casts could not be played.' }); assert(B.split === null && B.why.split.startsWith('More than 5%'));
+  assert(an(rec, s).why.split && an(rec, null).why.split && run(0, { ok: false }).why.split);
+  const C = run(300, { noise: { luckSd: 15, playSd: 12, n: 50 } }); assert(C.split.text.includes('more than luck usually does') && C.split.luck === 100 && C.split.luckClear && C.split.playClear && C.split.text.includes('what was cast and when, with your procs and misses in it') && C.costNote.includes('200 DPS more than yours') && !C.costNote.includes('luck'), [C.split, C.costNote]);
+  const D = run(480, { noise: { luckSd: 60, playSd: 12, n: 50 } }); assert(D.split.playClear === false && D.split.luckClear === false && D.split.text.includes('No clear difference') && D.split.text.includes('within normal luck') && D.costNote.startsWith('What is left is luck'), [D.split, D.costNote]);
+  for (const o of [{ notes: ['Your trinket is not known.'] }, { castSpeed: 0.9 }, { castSpeed: 1.1 }]) {
+    const x = run(300, Object.assign({ noise: { luckSd: 15, playSd: 12, n: 50 } }, o));
+    assert(x.split.reasons.length === 1 && x.split.playClear === null && x.split.luckClear === null && !/more than luck usually|what was cast and when/.test(x.split.text) && x.split.text.includes('see below') && x.costNote.includes(x.split.reasons[0]) && x.text.includes(x.split.reasons[0].slice(0, 20)), [x.split, x.costNote, x.text]);
+  }
+  assert(/11% faster/.test(run(300, { castSpeed: 0.9 }).split.reasons[0]) && /slower/.test(run(300, { castSpeed: 1.1 }).split.reasons[0]) && !run(300, { castSpeed: 1.03 }).split.reasons.length && run(300, { castSpeed: 0.9, notes: ['Your casts were 11% faster than the sim\'s: some of your haste is not known to it.'] }).split.reasons.length === 1);
+  const short = new Fight(14).fill(14).done(), x = run(400, {}, short, simOf({ dps: 500, dur: 14, busy: 14 })); assert(x.split === null && x.why.split.includes('short'), x.split);
+  const brief = run(300, { noise: { luckSd: 15, playSd: 12, n: 50 } }, new Fight(50).fill(50).done(), simOf({ dps: 500, dur: 50, busy: 50 })); assert(brief.split.text.includes('A fight this short says little') && brief.split.playClear === null, brief.split);
+  const idle = run(250, { noise: { luckSd: 15, playSd: 12, n: 50 } }, new Fight(100).fill(50).done()); assert(idle.notes.some(n => n.includes('Of the 250 DPS') && n.includes('about 200')) && idle.costNote.includes('do not add them up'), [idle.notes, idle.costNote]);
+  const still = run(400, { petAway: 25, demonDps: 100 }, null, simOf({ dps: 500, busy: 100, petDmg: 10000 })); assert(still.split.text.includes('your demon stood still (25.0 s)'), still.split);
   return A.split.text;
 });
 step('luck: crits and misses against the sim\'s chances', () => {
@@ -226,9 +236,33 @@ step('luck: crits and misses against the sim\'s chances', () => {
   assert(an(new Fight(100).fill(100).done(), simOf()).luck === null);
   return A.luck.text;
 });
+step('several targets: DoTs on adds make no early recast and are counted apart', () => {
+  const f = new Fight(100).fill(100).dot('corruption', [[0, 96, [0, 18, 36, 54, 72]]]).dot('corruption', [[2, 30, [2, 6, 12]]], ADD).now('corruption', { t: 0 }).now('corruption', { t: 18 }).now('corruption', { t: 2, target: ADD }).now('corruption', { t: 6, target: ADD });
+  const A = an(f.done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 96 } })), d = dot(A, 'corruption'); assert(d.lostTicks === 0 && d.applications.length === 5 && d.casts === 2 && d.castsAdds === 2 && !focus(A, 'early:corruption') && score(A, 'dots') === 100, d);
+  const many = new Fight(1700).fill(1700), puts = []; for (let i = 0; i < 90; i++) { puts.push(18 * i); many.now('corruption', { t: 18 * i, missed: i === 5 }); } const b = dot(an(many.dot('corruption', [[0, 1620, puts]]).done(), null), 'corruption'); assert(b.applications.length === 60 && b.casts === 90, 'all casts, also a missed one ' + b.casts);
+});
+step('the real times of a DoT on the boss: a death, the end of the fight, the other Bane', () => {
+  const f = new Fight(100).fill(60).dot('corruption', [[2, 40], [50, 68]]).dot('corruption', [[0, 99]], ADD).dot('baneOfAgony', [[0, 20], [80, 120]]).dot('baneOfDoom', [[20, 80]]); f.r.deaths.push({ t: 60, until: 100 });
+  const A = an(f.done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 95, baneOfAgony: 40, baneOfDoom: 60 } })), iv = k => JSON.stringify(dot(A, k).intervals.map(v => [v.start, v.end]));
+  assert(iv('corruption') === '[[2,40],[50,68]]' && iv('baneOfAgony') === '[[0,20],[80,100]]' && iv('baneOfDoom') === '[[20,80]]', A.dots);
+});
+step('a demon that stood still 25 s of 150, one that hits for less, none at all', () => {
+  const mk = (away, hit) => { const f = new Fight(150).fill(150); for (let t = 1; t < 150; t += 1.5) if (!away(t)) f.hit('firebolt', t, hit, { pet: 7 }); return f.done(); }, s = simOf({ dps: 600, dur: 150, busy: 150, petDmg: 15000 });
+  const a = an(mk(t => t > 60 && t < 86, 150), s), x = focus(a, 'demon'); assert(score(a, 'demon') <= 70 && x && near(x.dps, 100 * 25.5 / 150, 1.2) && x.times[0] > 58 && x.times[0] < 62 && x.title === 'Keep your demon attacking' && !a.good.some(g => g.includes('demon')), [a.scores, a.focus]);
+  const b = an(mk(t => t > 60 && t < 86, 400), s); assert(focus(b, 'demon') && near(focus(b, 'demon').dps, x.dps), 'also when the demon did more than the sim\'s in all');
+  const c = an(mk(() => false, 60), s); assert(!focus(c, 'demon') && score(c, 'demon') === 100 && c.ev.notes.some(n => n.includes('It attacked all the time but hit for less (buffs, armor or talents)')) && !c.costNote.includes('luck'), [c.focus, c.ev.notes, c.costNote]);
+  const n = an(new Fight(150).fill(75).done(), Object.assign({}, s, { demonMissing: true })); assert(n.focus[0].id === 'noDemon' && n.focus[0].title === 'Bring a demon' && n.focus[0].dps === 100 && n.focus[1].id === 'idle' && score(n, 'demon') === 0 && n.demon, [n.focus, n.scores]);
+});
 step('curve and windows: where the sim pulled away', () => {
-  const A = an(new Fight(100).fill(40).wait(20).fill(100).done(), simOf({ dps: 400, busy: 100 }), reviewOf(100, 400)), w = A.curve.worst;
-  assert(w.length >= 1 && w.every(x => x.from >= 34 && x.to <= 66) && w[0].behind > 3000, w);
+  const low = (o, v) => { const r = reviewOf(100, 400); r.curve.windowLo = r.curve.mean.map(() => v === undefined ? 3500 : v); return Object.assign(r, o); };
+  const A = an(new Fight(100).fill(40).wait(20).fill(100).done(), simOf({ dps: 400, busy: 100 }), low()), w = A.curve.worst;
+  assert(w.length >= 1 && w.every(x => x.from >= 34 && x.to <= 66 && x.why[0].startsWith('nothing cast for')) && w[0].behind > 3000, w);
+  assert(!an(new Fight(100).fill(40).wait(20).fill(100).done(), simOf({ dps: 400, busy: 100 }), reviewOf(100, 400)).curve.worst.length && !an(new Fight(100).fill(40).wait(20).fill(100).done(), simOf({ dps: 400, busy: 100 }), low(null, 0)).curve.worst.length, 'not without the low end of the sim, not above it');
+  const unlucky = new Fight(100); for (let t = 0; t < 100; t += 2.5) unlucky.bar('shadowBolt', 2.5).hit('shadowBolt', t + 2.5, t > 40 && t < 60 ? 100 : 1000); assert(!an(unlucky.done(), simOf({ dps: 400, busy: 100 }), low()).curve.worst.length, 'weak hits alone are no mistake');
+  const why = (f, sim) => { const x = an(f.done(), simOf(Object.assign({ dps: 400, busy: 100 }, sim)), low({ curve: Object.assign(reviewOf(100, 500).curve, { windowLo: new Array(101).fill(1e6) }) })).curve.worst.map(y => y.why.join()).join('; '); return x; };
+  assert(why(new Fight(100).fill(100).dot('corruption', [[0, 40], [70, 99]]), { uptime: { corruption: 99 } }).includes('Corruption down'), 'a DoT down');
+  const dd = new Fight(100).fill(80); dd.r.deaths.push({ t: 80, until: 100 }); assert(why(dd).includes('dead for'), 'dead');
+  const pt = new Fight(100).fill(100); for (let t = 1; t < 100; t += 2) if (t < 30 || t > 60) pt.hit('firebolt', t, 10, { pet: 7 }); assert(why(pt, { petDmg: 5000 }).includes('your demon stood still'), 'the demon');
   assert(near(A.phases[0].simDps, 400, 1) && near(A.phases[2].simDps, 400, 1), A.phases);
   const z = an(new Fight(100).fill(100).done(), simOf({ dps: 400, busy: 100 }), reviewOf(100, 400)); assert(!z.curve.worst.length);
   const off = reviewOf(100, 400); off.curve.mean = off.curve.mean.slice(1); assert(near(an(new Fight(100).fill(100).done(), simOf({ dps: 400 }), off).phases[0].simDps, 400, 1), 'a curve without a 0 in front');
@@ -311,7 +345,11 @@ step('two fights next to each other, both ways round', () => {
   const full = { record: new Fight(100, { player: { id: 1, name: 'Anna', server: '' } }).fill(100).dot('corruption', [[0, 96]]).mana([[0, 4000], [99, 500]]).done(), sim: s };
   const half = { record: new Fight(100, { player: { id: 2, name: 'Bert', server: '' } }).fill(60).bar('shadowBolt', 2, { stopped: true }).dot('corruption', [[0, 40, [0, 10]]]).done(), sim: s };
   const c = cmp(full, half), row = id => c.rows.find(r => r.id === id);
-  assert(c.names.a === 'Anna' && row('dps').better === 'a' && row('activity').better === 'a' && row('stopped').better === 'a' && row('dots').better === 'a' && row('dur').better === null && c.dots[0].better === 'a' && c.dots[0].bEarly === 3 && c.text.includes('Anna did') && c.opener.same > 5 && c.curve.a.length === 101, c);
+  assert(c.names.a === 'Anna' && row('dps').better === 'a' && row('activity').better === 'a' && row('dots').better === 'a' && row('dur').better === null && c.dots[0].better === 'a' && c.dots[0].bEarly === 3 && c.text.includes('Anna did') && c.opener.same > 5 && c.curve.a.length === 101, c);
+  const longer = { record: new Fight(200, { player: { id: 3, name: 'Dora', server: '' } }).fill(60).bar('shadowBolt', 2, { stopped: true }).fill(200).dot('corruption', [[0, 190, [0, 10]]]).done(), sim: Object.assign({}, s, { dur: 200, busy: 200 }) }, lg = cmp(half, longer), lr = id => lg.rows.find(r => r.id === id);
+  assert(lg.perMinute && lr('stopped').label === 'Casts stopped a minute' && near(lr('stopped').bv, 0.3) && near(lr('stopped').av, 0.6) && lr('early').label.endsWith('a minute') && lr('taps').label === 'Life Taps a minute' && lg.hint.includes('per minute') && !c.perMinute && lg.dots[0].bEarly === 0.9, [lg.rows, lg.dots]);
+  const near1 = { record: new Fight(100, { player: { id: 4, name: 'Emil', server: '' } }).fill(95).dot('corruption', [[0, 96]]).done(), sim: s }, nr = cmp(full, near1); assert(nr.rows.find(r => r.id === 'dps').better === null && nr.rows.find(r => r.id === 'pct').better === null && nr.text.includes('luck alone can make that much') && nr.hint.includes('twice the spread'), [nr.text, nr.rows.slice(0, 3)]);
+  const bare = o => ({ record: new Fight(100, { player: { id: 5, name: o.n, server: '' } }).fill(o.u).done(), sim: null }); assert(cmp(bare({ n: 'A', u: 100 }), bare({ n: 'B', u: 98 })).rows[0].better === null && cmp(bare({ n: 'A', u: 100 }), bare({ n: 'B', u: 80 })).rows[0].better === 'a' && cmp(bare({ n: 'A', u: 100 }), bare({ n: 'B', u: 80 })).hint.includes('fixed margin'));
   const same1 = cmp(full, full); assert(same1.rows.every(r => r.better === null) && same1.text.startsWith('Both did about the same') && !same1.caveats.length, same1);
   const other = { record: new Fight(200, { name: 'Onyxia', kill: false, size: 10, game: 'classic', auras: { known: true, list: [{ id: 1, name: 'Arcane Intellect', share: 1 }, { id: 2, name: 'Mark of the Wild', share: 0.9 }] } }).fill(150).fill(200, { target: ADD }).done(), sim: null };
   const d = cmp(full, other); assert(['different versions', 'different bosses', 'long', 'is a wipe', 'Only one of them', 'buffs of only one', 'adds', 'Groups of'].every(t => d.caveats.some(x => x.toLowerCase().includes(t.toLowerCase()))), d.caveats);
@@ -324,10 +362,14 @@ step('all fights of a raid', () => {
   const s = simOf({ dps: 1000, busy: 100, uptime: { corruption: 95 } }), mk = (i, until, o) => ({ record: new Fight(100, Object.assign({ uid: String(i), name: 'Boss ' + i, start: i * 1000 }, o)).fill(until).dot('corruption', [[0, until]]).done(), sim: s });
   const list = [mk(1, 50), mk(2, 60), mk(3, 80), mk(4, 95), { record: new Fight(5, { uid: '5', start: 5000 }).done(), sim: null }, null, {}], before = JSON.stringify(list), r = raidReview(list, SPELLS); sane(r, 'raid'); assert(JSON.stringify(list) === before);
   assert(r.matrix.cols.length === 5 && r.matrix.rows.length === r.matrix.cells.length && r.matrix.cells.every(x => x.length === 5 && x[4] === null && x[0] !== null) && r.matrix.rows[0].id === 'idle', r.matrix);
-  assert(r.focus[0].id === 'idle' && r.focus[0].count === 4 && r.focus[0].detail.includes('Boss 1') && r.best.name === 'Boss 4' && r.worst.name === 'Boss 1' && r.trend.change > 10 && r.trend.text.startsWith('You got better') && r.scores.length === 6 && r.scores[0].list.length === 5 && r.scores[0].list[4].score === null && near(r.scores[0].score, 71, 1), [r.focus, r.best, r.worst, r.trend, r.scores[0]]);
+  assert(r.focus[0].id === 'idle' && r.focus[0].count === 4 && r.focus[0].detail.includes('Boss 1') && r.best.name === 'Boss 4' && r.worst.name === 'Boss 1' && r.trend === null && r.scores.length === 6 && r.scores[0].list.length === 5 && r.scores[0].list[4].score === null && near(r.scores[0].score, 71, 1), [r.focus, r.best, r.worst, r.trend, r.scores[0]]);
+  // the evening: six kills at least, and more than the fights vary among themselves
+  const eve = (l, o) => raidReview(l.map((u, i) => mk(i, u, o)), SPELLS).trend;
+  const up = eve([50, 52, 50, 90, 92, 90]); assert(up && up.change > 10 && up.text.startsWith('You got better') && up.text.includes('6 kills'), up); assert(eve([90, 92, 90, 50, 52, 50]).text.startsWith('You got worse'));
+  assert(eve([50, 52, 90, 92, 90]) === null && eve([50, 90, 60, 95, 55, 90]) === null && eve([80, 80, 80, 82, 82, 82]) === null && eve([50, 52, 50, 90, 92, 90], { kill: false }) === null, 'too few, too different, too small, wipes');
   const n = raidReview(list.map(x => (x && x.record ? { record: x.record, sim: null } : x))); sane(n, 'raid'); assert(n.best && n.best.pct === null && n.best.score !== null && n.matrix.cells.every(x => x.every(v => v === null)), n.best);
   sane(raidReview([]), 'empty'); sane(raidReview(null), 'nothing'); assert(raidReview([mk(1, 50)]).trend === null && raidReview(new Array(90).fill(mk(1, 50))).matrix.cols.length === 60);
-  return r.focus[0].detail + ' ' + r.trend.text;
+  return r.focus[0].detail + ' ' + up.text;
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -393,15 +435,16 @@ function recordOf(r, dur, o) {
 }
 // A review made here from the sim's own fights.
 function makeReview(b, cfg, dur, sim) {
-  const mean = new Array(dur + 1).fill(0), N = 30, rates = {}, st = { gained: 0, used: 0 };
+  const mean = new Array(dur + 1).fill(0), all = [], N = 30, rates = {}, st = { gained: 0, used: 0 };
   for (let i = 0; i < N; i++) {
     const r = WL.simulateOnce(b, 'orc', cfg, { seed: 9000 + 77 * i, duration: dur, log: true }), rec = recordOf(r, dur), per = new Array(dur + 1).fill(0);
     rec.dmg.forEach(d => { per[Math.min(dur, Math.ceil(d.t))] += d.amount; if (d.tick || d.pet) return; const x = rates[d.key] || (rates[d.key] = { n: 0, hits: 0, crits: 0, dmg: 0 }); x.n++; if (d.amount > 0) { x.hits++; x.dmg += d.amount; if (d.hit === 'crit') x.crits++; } });
-    let s = 0; per.forEach((v, t) => { s += v; mean[t] += s / N; });
+    let s = 0; const one = []; per.forEach((v, t) => { s += v; mean[t] += s / N; one.push(s); }); all.push(one);
     st.gained += r.log.filter(l => l.type === 'proc' && l.spell === 'shadowTrance').length / N;
   }
   const out = {}; Object.keys(rates).forEach(k => { const x = rates[k]; out[k] = { critPct: x.hits ? 100 * x.crits / x.hits : 0, missPct: 100 * (x.n - x.hits) / x.n, avgHit: x.hits ? x.dmg / x.hits : 0, avgTick: 0, perCast: x.dmg / x.n, castSeconds: 1.5 }; });
-  return { step: 1, curve: { mean, lo: mean, hi: mean }, mana: { mean: [] }, rates: out, cooldowns: {}, procs: { shadowTrance: st }, execute: { pct: 35, dpsBefore: 1, dpsAfter: 1 }, replay: { ok: true, dps: sim.dps, sd: sim.sd, sorted: sim.sorted, skipped: 0, reason: null, byKey: {} } };
+  const windowLo = mean.map((v, t) => { if (t < 10) return 0; const l = all.map(x => x[t] - x[t - 10]).sort((x, y) => x - y); return l[Math.floor(0.1 * l.length)]; });
+  return { step: 1, curve: { mean, lo: mean, hi: mean, windowLo }, mana: { mean: [] }, rates: out, cooldowns: {}, procs: { shadowTrance: st }, execute: { pct: 35, dpsBefore: 1, dpsAfter: 1 }, replay: { ok: true, dps: sim.dps, sd: sim.sd, sorted: sim.sorted, skipped: 0, reason: null, byKey: {} } };
 }
 if (WL) {
   const DUR = 150, made = {};
@@ -423,6 +466,7 @@ if (WL) {
           const A = an(rec, sim, rev);
           A.scores.forEach(s => { if (s.score !== null) { low = Math.min(low, s.score); assert(s.score >= 95, b.key + ' seed ' + seed + ': ' + s.title + ' ' + s.score + ' ' + s.text + JSON.stringify(A.cooldowns.map(c => [c.key, c.uses, c.simUses, c.possible, c.missed])) + JSON.stringify(A.mana.taps)); } });
           assert(score(A, 'activity') !== null && score(A, 'dots') !== null && score(A, 'mana') !== null && score(A, 'survival') === 100 && (score(A, 'demon') !== null) === !!b.pet, A.scores);
+          if (A.curve) A.curve.worst.forEach(w => assert(w.why.length, w));
           A.focus.forEach(f => { most = Math.max(most, 100 * (f.dps || 0) / A.ev.dps); rows++; assert((f.dps || 0) <= 0.02 * A.ev.dps, b.key + ' seed ' + seed + ': ' + JSON.stringify(f)); });
           assert(A.good.length >= 3, A.good);
         }
@@ -437,7 +481,7 @@ if (WL) {
       const { sim, review } = setup(b), rec = play(b, 3), f = new Fight(DUR);
       rec.casts = rec.casts.filter(c => c.t < DUR / 2); rec.dmg = rec.dmg.filter(d => d.t < DUR / 2 + 10); Object.assign(f.r, rec);
       const A = an(f.done(), sim, review), x = A.focus[0], all = A.focus.reduce((s, y) => s + (y.dps || 0), 0);
-      assert(x.id === 'idle' && x.times.some(t => Math.abs(t - DUR / 2) < 4) && score(A, 'activity') <= 53 && all <= sim.dps - A.ev.dps + 0.5 && A.curve.worst.some(w => w.to > DUR / 2), b.key + JSON.stringify([A.focus, A.scores, A.curve.worst]));
+      assert(x.id === 'idle' && x.times.some(t => Math.abs(t - DUR / 2) < 4) && score(A, 'activity') <= 53 && x.dps <= 1.35 * (sim.dps - A.ev.dps) && A.curve.worst.some(w => w.to > DUR / 2 && w.why.length), b.key + JSON.stringify([A.focus, A.scores, A.curve.worst]));
       out.push(b.key + ' ' + x.dps + ' of ' + Math.round(all));
     }
     return out.join(', ');

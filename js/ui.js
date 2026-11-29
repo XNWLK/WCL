@@ -275,7 +275,8 @@ export function characterPanel(o) {
     else if (!used.length) buffBox.append(el('p', { className: 'hint' }, 'None.'));
     else {
       const ul = el('ul', { className: 'pills' });
-      used.forEach(function (n) { ul.append(el('li', null, String(n))); });
+      const partly = new Map(((sim && sim.buffsPartly) || []).map(function (p) { return [p.name, Math.round(100 * p.share)]; }));
+      used.forEach(function (n) { ul.append(el('li', null, String(n) + (partly.has(n) ? ' (' + partly.get(n) + '% of the fight)' : ''))); });
       buffBox.append(ul);
     }
     if (off.length) buffBox.append(el('p', { className: 'hint' }, 'Usual in the sim, but not in your log: ' + off.join(', ') + '.'));

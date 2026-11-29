@@ -5,13 +5,17 @@
 // How a thing is valued:
 //   - a second you did not cast: what a second of your own casting did in this fight (your damage without the
 //     demon's, over the time you were casting, channelling or on the global cooldown);
-//   - a second a DoT was down: its ticks per second, less the casting it saves; a tick cut off: one tick.
+//   - a second a DoT was down: its ticks per second, less the casting it saves; a tick cut off: one tick;
+//   - a second your demon stood still: what the sim's demon does in a second.
+// A cost is an estimate of its own: as big whether you were ahead of the sim or behind it. It is limited by its own cause
+// only (the seconds, ticks or attacks lost). Costs overlap, so nothing adds them up.
 // Never judged: crits, misses and procs, the exact order of casts, how procs were timed, threat.
 
 const SHORT = 15;             // a shorter fight is not judged (seconds)
 const STOP_IGNORE = 1;        // a cast stopped in the last second does not count
 const ADDS = 0.4;             // more than this share off the boss: DoTs are not judged
 const MAX_ROWS = 6;
+const STILL = 6;              // a demon without an attack for this long stood still (seconds)
 const NO_CASTS = 'This log holds no casts for this fight, so your casting cannot be judged.';
 const BANES = ['baneOfAgony', 'baneOfDoom'];
 const CURSES = ['curseOfRecklessness', 'curseOfShadow', 'curseOfTongues', 'curseOfWeakness'];
@@ -57,6 +61,22 @@ function merge(list, lo, hi) {
   return out;
 }
 function total(list) { return list.reduce((s, iv) => s + iv[1] - iv[0], 0); }
+// The times your demon did not attack: { known, list: [[from, to]], seconds }, without the time you were dead (dead: merged).
+export function demonAway(record, dead) {
+  const T = Math.max(0, num(record.dur)), ph = obj(record.petHits);
+  let first = ph.first, last = ph.last, gaps = null;
+  if (isNum(first) && Array.isArray(ph.gaps)) gaps = ph.gaps.filter(g => g && isNum(g.from) && isNum(g.to)).map(g => [g.from, g.to]);
+  else {
+    const hits = arr(record.dmg).filter(d => d && d.pet !== null && d.pet !== undefined && d.pet !== false && !d.tick && isNum(d.t)).map(d => d.t).sort((a, b) => a - b);
+    if (hits.length >= 10) { first = hits[0]; last = hits[hits.length - 1]; gaps = []; for (let i = 1; i < hits.length; i++) gaps.push([hits[i - 1], hits[i]]); }
+  }
+  if (!gaps) return { known: false, list: [], seconds: 0 };
+  gaps.push([0, first]);
+  if (isNum(last)) gaps.push([last, T]);
+  const long = merge(gaps.filter(g => Math.min(T, g[1]) - Math.max(0, g[0]) >= STILL), 0, T);
+  const list = without(long, dead).filter(g => g[1] - g[0] >= STILL);
+  return { known: true, list, seconds: total(list) };
+}
 // What of a (merged) is not in b (merged).
 function without(a, b) {
   const out = [];
@@ -194,8 +214,8 @@ function analyse(record, sim, SPELLS) {
     busy.push([c.t, Math.max(end, c.t + A.gcd)]);
   });
   A.busy = total(without(merge(busy, 0, T), A.deadIv));
-  // without casts: at least this much
-  A.rate = A.noCasts ? (A.alive > 1 && A.own > 0 ? A.own / A.alive : 0) : A.busy > 1 && A.own > 0 ? A.own / A.busy : 0;
+  // without casts: at least this much; a few casts with long DoTs say little of a second of casting (at least a tenth of the time)
+  A.rate = A.noCasts ? (A.alive > 1 && A.own > 0 ? A.own / A.alive : 0) : A.busy > 1 && A.own > 0 ? A.own / Math.max(A.busy, 0.1 * A.alive) : 0;
 
   // casts done, per spell; what was cast at the boss
   A.castsOf = Object.create(null);
@@ -222,7 +242,7 @@ function analyse(record, sim, SPELLS) {
   A.bosses = Object.keys(hitBosses).length;
   A.targetsCast = castTargets;
 
-  // DoTs and curses on the boss, and DoTs cast again while they still had ticks left (on any target)
+  // DoTs and curses on the boss, and DoTs cast again on it while they still had ticks left
   const conflag = casts.filter(c => c.key === 'conflagrate' && c.status !== 'stopped').map(c => c.t);
   const onBoss = Object.create(null);                                         // key -> intervals
   A.early = Object.create(null);                                              // key -> { n, ticks }
@@ -232,7 +252,7 @@ function analyse(record, sim, SPELLS) {
       .sort((a, b) => a.start - b.start);
     const isBoss = boss(d.target);
     if (isBoss) { const l = onBoss[d.key] || (onBoss[d.key] = []); ivs.forEach(iv => l.push([iv.start, iv.end])); }
-    if (!A.isDot(d.key) || A.noCasts) continue;
+    if (!isBoss || !A.isDot(d.key) || A.noCasts) continue;
     // every time it was put on this target, and whether that moment is really known
     const puts = [];
     ivs.forEach((iv, i) => {
@@ -242,7 +262,7 @@ function analyse(record, sim, SPELLS) {
         // open at the pull: when it was really put on is only known from a cast before the fight
         let known = true, from = t;
         if (j === 0 && t <= 0.05 && iv.applied.indexOf(t) < 0) {
-          const pre = casts.filter(c => c.key === d.key && c.status !== 'stopped' && !c.cut && !c.missed && (isNum(c.end) ? c.end : c.t) <= 0.3);
+          const pre = casts.filter(c => c.key === d.key && c.status !== 'stopped' && !c.cut && !c.missed && (!c.target || boss(c.target)) && (isNum(c.end) ? c.end : c.t) <= 0.3);
           if (pre.length) { const c = pre[pre.length - 1]; from = isNum(c.end) ? Math.min(c.end, t) : Math.min(c.t, t); } else known = false;
         }
         const prev = puts[puts.length - 1];
@@ -433,20 +453,16 @@ function findCosts(A, record, sim, scale, ups) {
     add('taps', 'Life Taps you did not need', 'You ended with ' + whole(A.endMana) + ' mana: about ' + count(A.spare, 'one tap', 'taps') + ' more than the sim, a global cooldown each', A.spare * A.gcd * A.rate);
   }
   // 8. the demon
-  if (A.petBehind) {
-    add('demon', 'Your demon did less', whole(A.pet) + ' damage; the sim: ' + whole(A.simPet) + '. It stood about, was out of range or dead', A.simPet - A.pet);
+  if (A.petStill) {
+    add('demon', 'Your demon stood still', 'No attack of your demon for ' + sec(A.away.seconds) + ' while you were alive: it stood about, was out of range or dead', A.away.seconds * A.demonDps);
   }
 
   const least = Math.max(1, 0.002 * A.dps);
-  const keep = list => list.filter(r => r.dps >= least).sort((a, b) => b.dps - a.dps || (a.id < b.id ? -1 : 1)).slice(0, MAX_ROWS);
-  let kept = keep(rows), scaled = false;
-  const gap = sim.dps - A.dps, sum = kept.reduce((s, r) => s + r.dps, 0);
-  if (gap > 0 && sum > gap) {                                // the mistakes cannot have cost more than you were behind
-    kept = keep(kept.map(r => Object.assign({}, r, { dps: r.dps * gap / sum })));
-    scaled = true;
-  }
+  const kept = rows.filter(r => r.dps >= least).sort((a, b) => b.dps - a.dps || (a.id < b.id ? -1 : 1));
+  // a build that needs a demon, and none in the log: before everything else
+  if (A.demonMissing) kept.unshift({ id: 'noDemon', title: 'No demon', detail: 'Your build needs a demon and the log shows none. The number is what the sim\'s demon does itself; what it gives you comes on top', dps: T > 0 ? A.demonDps * A.alive / T : 0 });
   kept.forEach(r => { r.dps = Math.round(r.dps * 10) / 10; });
-  return { rows: kept, scaled };
+  return kept.slice(0, MAX_ROWS);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -484,7 +500,8 @@ function findFacts(A, record, sim, scale, ups) {
     add('boss', 'Your damage on the boss', whole(A.bossDmg) + ' (' + share(A.bossDmg, A.total) + ')', null, false);
     if (A.bossDmg < 0.95 * A.total && T > 0) add('bossDps', 'DPS on the boss alone', one(A.bossDmg / T), sim ? one(sim.dps) : null, false);
   }
-  if (A.pet > 0 || A.simPet > 0) add('demon', 'Damage of your demon', whole(A.pet) + (A.total > 0 ? ' (' + share(A.pet, A.total) + ')' : ''), sim ? whole(A.simPet) : null, A.petBehind);
+  if (A.pet > 0 || A.simPet > 0) add('demon', 'Damage of your demon', whole(A.pet) + (A.total > 0 ? ' (' + share(A.pet, A.total) + ')' : ''), sim ? whole(A.simPet) : null, A.petStill || A.petLow || A.demonMissing);
+  if (A.away.seconds > 0) add('demonAway', 'Your demon stood still', timeShare(A.away.seconds, T), '0.0 s (0%)', A.petStill);
   return facts;
 }
 
@@ -530,9 +547,13 @@ export function evaluate(record, sim, SPELLS) {
   const scale = sim ? T / sim.dur : 1, part = T > 0 ? A.alive / T : 0;
   A.idle = Math.max(0, A.alive - A.busy);
   A.simIdle = sim ? Math.max(0, sim.dur - num(sim.busy, sim.dur)) * scale * part : null;
-  // the demon: not judged when it went down with you, nor when the log shows none of its damage (then a note)
+  // the demon: the time it stood still is judged; that it hit for less is only said (and not when it went down with you)
   A.simPet = sim ? num(sim.petDmg) * scale * part : 0;
-  A.petBehind = !!sim && T >= SHORT && A.pet > 0 && A.simPet > 0 && A.dead < 5 && A.pet < 0.7 * A.simPet;
+  A.demonDps = sim ? num(sim.petDmg) / sim.dur : 0;
+  A.away = demonAway(record, A.deadIv);
+  A.petStill = !!sim && T >= SHORT && A.pet > 0 && A.simPet > 0 && A.away.seconds > 0;
+  A.petLow = !!sim && T >= SHORT && A.pet > 0 && A.simPet > 0 && A.dead < 5 && A.pet < 0.7 * (A.simPet - A.away.seconds * A.demonDps);
+  A.demonMissing = !!sim && sim.demonMissing === true && !(A.pet > 0);
   A.spare = 0;
   if (sim && !A.noCasts && T >= SHORT && A.endMana !== null && num(sim.manaPerTap) > 0) {
     A.spare = Math.max(0, Math.min(Math.floor(num(A.castsOf.lifeTap) - num(sim.lifeTaps) * scale), Math.floor(A.endMana / sim.manaPerTap)));
@@ -547,16 +568,16 @@ export function evaluate(record, sim, SPELLS) {
 
   const forever = A.forever;
   if (judged) {
-    const c = findCosts(A, record, sim, scale, ups);
-    ev.costs = c.rows;
+    const rows = ev.costs = findCosts(A, record, sim, scale, ups);
     const unjudged = A.bosses > 1 ? 'DoTs were not judged, because you attacked several bosses.' : A.noBoss ? 'DoTs were not judged, because the log shows none of your casts on the boss.'
       : A.bossDmg !== null && A.bossDmg < 0.95 * A.total ? 'DoTs were not judged, because ' + share(A.total - A.bossDmg, A.total) + ' of your damage was on adds, not on the boss.'
       : 'DoTs were not judged, because much of what you cast was not on the boss.';
-    ev.costNote = !c.rows.length ? !A.dotsJudged ? unjudged + ' So this is only part of the picture.' : 'What is left is luck (crits, misses, procs) and the order of your casts.'
-      : c.scaled ? 'Estimates. They overlap, so together they are scaled down to what you were behind the sim.'
-      : 'Estimates. They overlap, and what the boss made you do counts too.';
-    if (c.rows.length && !A.dotsJudged && !A.noDebuffs) ev.costNote += ' ' + unjudged;
-    if (A.noCasts) ev.costNote = c.rows.length ? ev.costNote + ' ' + NO_CASTS : NO_CASTS;
+    ev.costNote = rows.length ? 'Estimates. They overlap, so do not add them up. What the boss made you do counts too.'
+      : !A.dotsJudged ? unjudged + ' So this is only part of the picture.'
+      : A.petLow ? 'Nothing you cast stands out; your demon did less than the sim\'s.'
+      : 'What is left is luck (crits, misses, procs) and the order of your casts.';
+    if (rows.length && !A.dotsJudged && !A.noDebuffs) ev.costNote += ' ' + unjudged;
+    if (A.noCasts) ev.costNote = rows.length ? ev.costNote + ' ' + NO_CASTS : NO_CASTS;
   } else if (T < SHORT) ev.costNote = 'Too short a fight to judge.';
   else if (!(A.total > 0)) ev.costNote = 'The log shows no damage of yours in this fight, so nothing can be put into numbers.';
   else if (!forever) ev.costNote = 'No sim comparison: the sim plays WoW Forever, and spells and talents differ in this version of the game.';
@@ -585,7 +606,12 @@ export function evaluate(record, sim, SPELLS) {
         : A.otherCoe !== null ? 'You did not keep Curse of the Elements up (the sim does): fine if you were to keep another curse.'
         : 'You did not keep Curse of the Elements up (the sim does): fine if another Warlock did or you had another curse.');
     }
-    if (A.total > 0 && num(sim.petDmg) > 0 && !(A.pet > 0)) n.push('The log shows no damage of a demon of yours (the sim has one).');
+    if (A.petLow) {
+      n.push('Your demon did ' + whole(A.pet) + ' damage; the sim\'s: ' + whole(A.simPet) + '. ' + (!A.away.known ? 'The log has too few of its attacks to say why.'
+        : A.away.seconds <= 0.05 * A.alive ? 'It attacked all the time but hit for less (buffs, armor or talents).' : 'Beside the time it stood still it hit for less (buffs, armor or talents).'));
+    }
+    if (A.demonMissing) n.push('Your build needs a demon, but the log shows none: bring one, or choose the build you played if this is not it.');
+    else if (A.total > 0 && num(sim.petDmg) > 0 && !(A.pet > 0)) n.push('The log shows no damage of a demon of yours (the sim has one).');
   }
   if (num(record.skipped) > 0) n.push('Some lines of the log could not be read; the numbers may be a little off.');
   return clean(ev);

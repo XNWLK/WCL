@@ -126,8 +126,10 @@ function always(o, t) {
     if (x.A) analysisAlways(x, t, at);
     for (const s of x.ev.facts) t.ok(typeof s.you === 'string' || typeof s.you === 'number', at + ' fact ' + s.id + ' has no value');
     const sum = x.ev.costs.reduce((a, c) => a + c.dps, 0);
-    if (x.sim && x.sim.dps > x.ev.dps) t.ok(sum <= x.sim.dps - x.ev.dps + 0.5, at + ' costs ' + sum.toFixed(1) + ' are more than the gap ' + (x.sim.dps - x.ev.dps).toFixed(1));
-    t.ok(x.ev.costs.every((c, i, a) => !i || a[i - 1].dps >= c.dps), at + ' costs not sorted');
+    // a cost has the size of its cause: never more than the sim does at all, a demon's never more than the sim's demon
+    const petMost = x.sim ? 1.05 * x.sim.petDmg / x.sim.dur : 0;
+    if (x.sim) t.ok(x.ev.costs.every((c) => c.dps >= 0 && c.dps <= (/demon/i.test(c.id) ? petMost : x.sim.dps)) && sum <= x.sim.dps + 0.5, at + ' costs larger than their cause: ' + x.ev.costs.map((c) => c.id + ' ' + c.dps).join(', '));
+    t.ok(x.ev.costs.every((c, i, a) => !i || a[i - 1].id === 'noDemon' || a[i - 1].dps >= c.dps), at + ' costs not sorted');
   }
 }
 // every text of a value: none may show the inside of the program
@@ -443,7 +445,8 @@ const expect = {
   async fading(o, t) {
     const x = one(o), b = await buffsOf(x, t, 'log'), share = (id) => (x.record.auras.list.find((a) => a.id === id) || {}).share;
     t.near(share(17628), 0.3, 0.01, 'share of the flask'); t.near(share(17539), 0.7, 0.01, 'share of the elixir');
-    t.ok(!b.consumables.includes('flaskSupremePower'), 'the flask (30%) counts: ' + b.on.join(', ')); t.ok(b.consumables.includes('greaterArcaneElixir'), 'the elixir (70%) does not count: ' + b.on.join(', '));
+    t.ok(JSON.stringify(b.partly.map((p) => [p.key, p.share])) === '[["flaskSupremePower",0.3],["greaterArcaneElixir",0.7]]' && !b.consumables.some((k) => /flaskS|greaterArcane/.test(k)), 'in part: ' + JSON.stringify(b.partly));
+    t.ok(x.sim.buffsPartly.length === 2 && x.sim.buffsPartly.every((p) => x.sim.buffsUsed.includes(p.name)) && x.sim.buffsWeight > 0.3 && x.sim.buffsWeight < 0.7 && x.sim.notes.some((n) => /Up for a part of the fight/.test(n)), 'the sim: ' + JSON.stringify(x.sim.buffsPartly));
     t.near(x.ev.dps / x.sim.dps, 1, 0.12, 'next to the sim');
   },
   async runStart(o, t) {
@@ -494,13 +497,30 @@ const expect = {
   manaDry(o, t) { const x = one(o); t.near(Math.min(...x.record.mana.map((m) => m.mana)), x.truth.lowMana, 0.5, 'lowest mana'); t.ok(x.record.casts.some((c) => c.wait > 8), 'no long wait'); t.say(costs(x)); },
   tapsHigh(o, t) { const x = one(o); t.ok(x.record.casts.filter((c) => c.key === 'lifeTap' && c.mana >= 0.97 * x.record.mana[0].max).length >= x.truth.extra.tapsHigh, 'taps at full mana'); },
   demonGaps(o, t) { const g = one(o).record.petHits.gaps; t.ok(g.length === 2 && g[0].to - g[0].from > 14 && g[1].to - g[1].from > 9, JSON.stringify(g)); },
+  demonStill(o, t) {
+    const x = one(o), r = x.review.replay;
+    t.ok(r.ok && r.petAway > 38 && r.petAway < 46 && r.demonDps > 0, 'the replay: demon away ' + r.petAway + ', ' + r.demonDps);
+    t.ok(x.ev.dps - r.dps > -0.06 * x.sim.dps, 'a demon standing still is called luck: you ' + x.ev.dps.toFixed(0) + ', replay ' + r.dps.toFixed(0));
+    t.say('you ' + x.ev.dps.toFixed(0) + ', replay ' + r.dps.toFixed(0) + ', sim ' + x.sim.dps.toFixed(0));
+  },
+  noDemon(o, t) {
+    const x = one(o), r = x.review.replay;
+    t.ok(x.sim.demonMissing === true && x.sim.petDmg > 0 && x.sim.dps > 800, 'the sim keeps its demon: ' + x.sim.dps.toFixed(0) + ' ' + x.sim.demonMissing);
+    t.ok(r.ok && r.demonDps === 0 && r.dps < 0.9 * x.sim.dps, 'the replay has none: ' + r.reason + ' ' + r.dps);
+    t.say('you ' + x.ev.dps.toFixed(0) + ', replay ' + Number(r.dps).toFixed(0) + ', sim ' + x.sim.dps.toFixed(0));
+  },
   longWaits(o, t) {
     const x = one(o), long = x.record.casts.filter((c) => c.wait > 0.75).length, n = x.truth.extra.waitsAdded;
     t.ok(long >= 0.7 * n && long <= n + 3, long + ' long waits, really ' + n); t.say(long + ' of ' + n + '; ' + costs(x));
   },
   lateStart(o, t) { const x = one(o); t.ok(x.record.casts[0].t >= 5 && x.record.casts[0].wait === null, 'first cast ' + x.record.casts[0].t); t.ok(x.record.petHits.first >= 5 && x.record.petHits.gaps[0] && x.record.petHits.gaps[0].from === 0, 'demon ' + JSON.stringify(x.record.petHits)); },
   unlucky(o, t) { const x = one(o); t.ok(x.truth.extra.critsTaken > 10 || x.truth.build === 'wrack_ds', 'the mock took ' + x.truth.extra.critsTaken + ' crits'); t.say(x.ev.dps.toFixed(0) + ' / ' + x.sim.dps.toFixed(0) + '; ' + costs(x)); },
-  compare(o, t) { t.ok(o.players.length === 2 && o.players.map((p) => p.list.length).sort().join() === '2,3', o.players.map((p) => p.w.name + ' ' + p.list.length).join()); },
+  compare(o, t) {
+    // the page guesses a character from every loaded fight of the player, in the main view and in the comparison
+    const calls = fs.readFileSync(path.join(ROOT, 'js', 'main.js'), 'utf8').match(/guessCharacter[(][^;]*;/g) || [];
+    t.ok(calls.length === 2 && calls.every((c) => /records: (state[.]list[.]map|recordsOf[(])/.test(c)), 'guessCharacter with one fight only: ' + calls.join(' '));
+    t.ok(o.players.length === 2 && o.players.map((p) => p.list.length).sort().join() === '2,3', o.players.map((p) => p.w.name + ' ' + p.list.length).join());
+  },
   shortPull(o, t) { const x = one(o); t.ok(!x.sim || x.ev, 'evaluation'); },
   async filterRefused(o, t) { const x = one(o); t.ok(x.record.bossDebuffs, 'no bossDebuffs'); t.ok(x.ev.judged, 'not judged'); t.ok(o.f.calls.some((c) => c.variables.filterExpression), 'no filter was tried'); t.say('bossDebuffs known: ' + x.record.bossDebuffs.known); t.near(x.ev.dps / x.sim.dps, 1, 0.15, 'next to the sim'); },
   noWarlock(o, t) { t.ok(!o.rep.warlocks.length && !o.players.length, 'found a Warlock'); t.ok(o.rep.fights.length === 1, 'fights'); },

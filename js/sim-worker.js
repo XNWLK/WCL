@@ -122,7 +122,8 @@ function makeBuild(ch, notes) {
 // ---------- buffs ----------
 // Raid buffs, consumables and boss debuffs of the log (lists of the sim's own keys) instead of the sim's usual set.
 // Returns the names that count now, and the usual ones that are off.
-function applyBuffs(cfg, want) {
+// parts: which of want.partly are on (a list of their places), the others are off.
+function applyBuffs(cfg, want, parts) {
   var usual = namesOn(cfg);
   if (!want || typeof want !== 'object') return { used: usual.map(function (x) { return x.name; }), off: [], mode: 'usual' };
   function set(table, keys) { Object.keys(table).forEach(function (k) { table[k].on = Array.isArray(keys) && keys.indexOf(k) >= 0; }); }
@@ -131,10 +132,21 @@ function applyBuffs(cfg, want) {
   var counts = want.counts || {};
   Object.keys(cfg.buffs).forEach(function (k) { if (has(counts, k) && cfg.buffs[k].count != null) cfg.buffs[k].count = Math.round(num(counts[k], 1, cfg.buffs[k].maxCount || 5, 1)); });
   cfg.professions.engineering = want.engineering === true;
+  partsOf(cfg, want).forEach(function (p, i) { if (parts.indexOf(i) >= 0) cfg[p.list][p.key].on = true; });
   var now = namesOn(cfg), ids = now.map(function (x) { return x.id; });
   var stone = now.some(function (x) { return x.group === 'stone'; });
   return { used: now.map(function (x) { return x.name; }), mode: 'log',
     off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone); }).map(function (x) { return x.name; }) };
+}
+// The buffs that were up for a part of the fight, as far as the sim knows them.
+function partsOf(cfg, want) {
+  var out = [];
+  (want && typeof want === 'object' && Array.isArray(want.partly) ? want.partly : []).slice(0, 60).forEach(function (p) {
+    var kinds = { buff: 'buffs', consumable: 'consumables', debuff: 'debuffs' }, list = p && has(kinds, p.kind) ? kinds[p.kind] : null, share = num(p && p.share, 0, 1, 0);
+    if (!list || typeof p.key !== 'string' || !has(cfg[list], p.key) || !(share > 0 && share < 1) || cfg[list][p.key].on && list === 'debuffs' && !Array.isArray(want.debuffs)) return;
+    out.push({ list: list, key: p.key, share: share, name: cfg[list][p.key].name });
+  });
+  return out;
 }
 function namesOn(cfg) {
   var WL = self.WL, row = function (kind) { return function (x) { return { id: kind + ':' + (x.key || x.id), name: x.name, group: x.group }; }; };
@@ -180,7 +192,8 @@ function sampleOf(log, dur) {
 }
 
 // The fight the sim plays for a character: build, settings, stats and spell table.
-function setup(job) {
+// part: 'with' (the default) or 'without' the buffs that were up for a part of the fight, or the place of the only one that is on.
+function setup(job, part) {
   var WL = self.WL, ch = job.character || {}, notes = [];
   var dur = num(job.dur, MIN_SECONDS, MAX_SECONDS, 180);
   var n = Math.floor(num(job.iterations, 1, 5000, 250));
@@ -207,15 +220,95 @@ function setup(job) {
         (Object.keys(r.enchants).length || r.enchantsUnknown ? '' : ' The log shows no enchants: none are counted.'));
     } else notes.push('The gear in the log could not be read: the sim uses its usual gear for this build.');
   }
-  var buffInfo = applyBuffs(cfg, ch.buffs);
+  var all = partsOf(cfg, ch.buffs), buffInfo = applyBuffs(cfg, ch.buffs, part === 'without' ? [] : typeof part === 'number' ? [part] : all.map(function (p, i) { return i; }));
+  buffInfo.parts = buffInfo.mode === 'log' ? all : [];
   var race = WL.SIM_RACE_KEYS.indexOf(ch.race) >= 0 ? ch.race : WL.BASELINE_RACE;
   var cfgIn = WL.cfgFor(build, cfg);
-  return fresh({ notes: notes, dur: dur, n: n, cfg: cfgIn, build: build, race: race, gearUsed: gearUsed, gearInfo: gearInfo, buffInfo: buffInfo });
+  var missing = ch.demonMissing === true && !!ch.talents && !!build.pet;
+  if (missing) notes.push('No demon of yours did damage in this fight, nothing in the log shows one, and none was sacrificed: the sim plays with ' + PET_NAME[build.pet] + ', as this build should. (If the demon is only missing in the log, the sim is too far ahead.)');
+  return fresh({ demonMissing: missing, notes: notes, dur: dur, n: n, cfg: cfgIn, build: build, race: race, gearUsed: gearUsed, gearInfo: gearInfo, buffInfo: buffInfo });
 }
 function fresh(x) { x.stats = self.WL.computeStats(x.build, x.race, x.cfg); x.table = self.WL.buildSpellTable(x.build, x.stats, x.cfg); return x; }
 
+// ---------- buffs that were up for a part of the fight ----------
+// The sim plays with them and without them (the same dice); every number is then the one in between. One of them: by its share
+// of the fight. Several: by their shares, each weighted with what it is worth alone (a few fights each).
+function sides(job) {
+  var y = setup(job), parts = y.buffInfo.parts;
+  if (!parts.length) return { near: y, xs: [y], parts: parts, w: 1, prep: 0, step: function () {} };
+  var x = setup(job, 'without'), each = parts.length > 1 ? Math.max(8, Math.min(40, Math.ceil(240 / parts.length))) : 0, worth = parts.map(function () { return 0; }), at = 0, base = [], own = null;
+  var S = { near: null, xs: [x, y], parts: parts, w: parts[0].share, prep: each * (parts.length + 1) };
+  function fight(v, i) { return self.WL.simulateOnce(v.build, v.race, v.cfg, { stats: v.stats, table: v.table, seed: self.WL.fightParams(v.cfg, i).seed, duration: x.dur, log: false }).dps; }
+  S.step = function () {                                           // one fight of the weighing
+    var p = Math.floor(at / each) - 1, i = at % each;
+    if (p < 0) base.push(fight(x, i));
+    else { if (!i) own = setup(job, p); worth[p] += (fight(own, i) - base[i]) / each; }
+    if (++at < S.prep) return;
+    var total = 0, sumOf = 0;
+    parts.forEach(function (q, k) { var v = Math.max(0, worth[k]); total += v; sumOf += v * q.share; });
+    S.w = total > 1e-9 ? sumOf / total : sum(parts.map(function (q) { return q.share; })) / parts.length;
+    S.near = S.w >= 0.5 ? y : x;
+  };
+  S.near = S.w >= 0.5 ? y : x;
+  return S;
+}
+function partNote(S) {
+  return 'Up for a part of the fight: ' + S.parts.map(function (p) { return p.name + ' (' + Math.round(100 * p.share) + '%)'; }).join(', ') + '. The sim played the fight with and without ' + (S.parts.length > 1 ? 'these' : 'it') +
+    ', and its numbers are the ones in between (' + Math.round(100 * S.w) + '% of the way' + (S.parts.length > 1 ? ', by their shares and what each is worth' : '') + '). Its list of casts is from a fight ' + (S.w >= 0.5 ? 'with' : 'without') + '.';
+}
+// a + (b - a) * w, through objects and lists. zero: what one side lacks is 0 there, else the other side's value counts.
+function between(a, b, w, zero) {
+  if (a === undefined || a === null || b === undefined || b === null) {
+    var left = a !== undefined && a !== null, one = left ? a : b;
+    if (!zero || one === undefined || one === null) return one;
+    return between(left ? one : scaled(one), left ? scaled(one) : one, w, zero);
+  }
+  if (typeof a === 'number' && typeof b === 'number') return a === b ? a : a + (b - a) * w;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length ? a.map(function (v, i) { return between(v, b[i], w, zero); }) : w >= 0.5 ? b : a;
+  if (typeof a === 'object' && typeof b === 'object') {
+    var o = {};
+    Object.keys(a).concat(Object.keys(b).filter(function (k2) { return !has(a, k2); })).forEach(function (k2) { o[k2] = between(has(a, k2) ? a[k2] : null, has(b, k2) ? b[k2] : null, w, zero); });
+    return o;
+  }
+  return w >= 0.5 ? b : a;
+}
+function scaled(v) {                                                // the same shape, all numbers 0
+  if (typeof v === 'number') return 0;
+  if (Array.isArray(v)) return v.map(scaled);
+  if (v && typeof v === 'object') { var o = {}; Object.keys(v).forEach(function (k) { o[k] = scaled(v[k]); }); return o; }
+  return v;
+}
+function mixed(a, b, w, zeros, plain) {
+  var out = copy(w >= 0.5 ? b : a);
+  zeros.forEach(function (k) { out[k] = between(a[k], b[k], w, true); });
+  plain.forEach(function (k) { out[k] = between(a[k], b[k], w, false); });
+  return out;
+}
 function makeRun(job) {
-  var WL = self.WL, x = setup(job), notes = x.notes, dur = x.dur, n = x.n, cfgIn = x.cfg, build = x.build, race = x.race;
+  var S = sides(job), runs = S.xs.map(runOf), n = runs[0].total, done = 0, total = S.prep + n * runs.length;
+  function step(count) {
+    for (var i = 0; i < count && done < total; i++) {
+      if (done < S.prep) S.step(); else runs[Math.floor((done - S.prep) / n)].step(1);
+      done++;
+    }
+    return done;
+  }
+  return { total: total, step: step, finish: function () {
+    var b = runs[runs.length - 1].finish(), out = b;
+    if (runs.length > 1) {
+      out = mixed(runs[0].finish(), b, S.w, ['byKey', 'uptime'], ['dps', 'sorted', 'busy', 'petDmg', 'lifeTaps', 'endMana', 'total', 'spells', 'gcd', 'manaPerTap', 'maxMana']);
+      out.sd = meanSd(out.sorted).sd;
+      out.buffsUsed = b.buffsUsed; out.buffsOff = b.buffsOff;
+      Object.keys(b.names).forEach(function (k) { out.names[k] = b.names[k]; });
+      out.notes = b.notes.concat(partNote(S));
+      out.buffsWeight = S.w;
+    }
+    out.buffsPartly = S.parts.map(function (p) { return { name: p.name, share: p.share }; });
+    return out;
+  } };
+}
+function runOf(x) {
+  var WL = self.WL, notes = x.notes, dur = x.dur, n = x.n, cfgIn = x.cfg, build = x.build, race = x.race;
   var stats = x.stats, table = x.table, gearUsed = x.gearUsed, gearInfo = x.gearInfo, buffInfo = x.buffInfo;
   var dps = [], totals = [], agg = {}, up = {}, petDmg = 0, taps = 0, endMana = 0, busy = 0, logged = 0, sample = null, ticks = {}, tapGain = 0, tapCount = 0, done = 0;
   function one() {
@@ -252,7 +345,7 @@ function makeRun(job) {
       endMana: endMana / n, total: sum(totals) / n, byKey: byKey, uptime: uptime, sample: sample, spells: spells,
       gcd: Math.max(cb.minGcd, cb.gcd / haste), minGcd: cb.minGcd, manaPerTap: tapCount ? tapGain / tapCount : (self.WL.SPELLS.lifeTap.manaBase + (stats.spi || 0)) * (1 + impLT / 100),
       buildKey: build.key, buildName: build.short || build.name, race: race, maxMana: stats.maxMana, iterations: n, gearUsed: gearUsed, gearInfo: gearInfo,
-      gear: pick(cfgIn.gear), buffMode: buffInfo.mode, buffsUsed: buffInfo.used, buffsOff: buffInfo.off, names: names, notes: notes, commit: manifest && manifest.commit || '' };
+      gear: pick(cfgIn.gear), buffMode: buffInfo.mode, buffsUsed: buffInfo.used, buffsOff: buffInfo.off, demonMissing: x.demonMissing, names: names, notes: notes, commit: manifest && manifest.commit || '' };
   }
   return { total: n, step: function (count) { for (var i = 0; i < count && done < n; i++) one(); return done; }, finish: finish };
 }
@@ -275,11 +368,78 @@ function meanSd(a) {
 function quantile(sorted, q) { if (!sorted.length) return 0; var p = (sorted.length - 1) * q, i = Math.floor(p), j = Math.min(sorted.length - 1, i + 1); return sorted[i] + (sorted[j] - sorted[i]) * (p - i); }
 function ascending(a, b) { return a - b; }
 var RACIAL_KEY = { orc: 'bloodFury', troll: 'berserking', gnome: 'eureka' };
+var WINDOW = 10;
 var CD_SPELLS = ['conflagrate', 'shadowburn', 'soulFire', 'deathCoil', 'baneOfDoom'];
 
+var NOISE_FIGHTS = 14, NOISE_REPLAYS = 10, NOISE_LEAST = 6;          // the sim's own fights replayed, replays of each
 function makeReview(job) {
-  var WL = self.WL, x = setup(job), dur = x.dur, n = Math.floor(num(job.iterations, 1, 1000, 200)), steps = Math.ceil(dur - 1e-9) + 1;
-  var rep = prepareReplay(x, job.log), total = n + (rep.runs ? n : 0), done = 0;
+  var S = sides(job), n = Math.floor(num(job.iterations, 1, 1000, 200)), parts = S.xs.map(function (x) { return reviewOf(x, n); }), reps = S.xs.map(function (x) { return prepareReplay(x, job.log); });
+  var each = reps.length > 1 ? Math.ceil(n / 2) : n, jobs = [], at = 0, done = 0, total = 0, noise = null, mine = 0;
+  function add(count, f) { if (count > 0) { jobs.push({ count: count, f: f, at: 0 }); total += count; } }
+  add(S.prep, function () { S.step(); });
+  parts.forEach(function (p) { add(n, function () { p.one(); }); });
+  if (reps.every(function (r) { return r.runs; })) {
+    reps.forEach(function (r) { add(each, function (i) { r.one(i); }); });
+    var fights = Math.min(NOISE_FIGHTS, n);
+    if (fights >= NOISE_LEAST) add(fights * NOISE_REPLAYS, function (i) {
+      if (!noise) { mine = S.xs.indexOf(S.near); noise = []; }
+      var k = Math.floor(i / NOISE_REPLAYS), q = i % NOISE_REPLAYS, own = parts[mine].own[k];
+      if (!q) noise.push({ rep: prepareReplay(S.xs[mine], own.log, true), dps: own.dps });
+      if (noise[k].rep.runs) noise[k].rep.one(q);
+    });
+  }
+  function noiseOf() {
+    if (!noise) return null;
+    var sim = parts[mine].average(), play = [], luck = [], within = 0;
+    noise.forEach(function (z) {
+      var r = z.rep.finish();
+      if (!r.ok) return;
+      play.push(sim - r.dps); luck.push(z.dps - r.dps); within += r.sd * r.sd / r.sorted.length;
+    });
+    if (play.length < NOISE_LEAST) return null;
+    // the replays' own dice are no part of either: they are hardly there with the many replays of the player's casts
+    within /= play.length;
+    function clean(l) { var s = meanSd(l).sd; return Math.sqrt(Math.max(s * s / 4, s * s - within)); }       // so few fights: never less than half of what was seen
+    return { luckSd: clean(luck), playSd: clean(play), playMean: meanSd(play).mean, n: play.length };
+  }
+  return { total: total,
+    step: function (count) {
+      for (var i = 0; i < count && at < jobs.length; i++) {
+        var j = jobs[at];
+        j.f(j.at); done++;
+        if (++j.at >= j.count) at++;
+      }
+      return done;
+    },
+    finish: function () {
+      var b = parts[parts.length - 1].finish(), out = b, rep = reps[reps.length - 1].finish();
+      if (parts.length > 1) {
+        var a = parts[0].finish(), ra = reps[0].finish(), w = S.w;
+        Object.keys(a.rates).concat(Object.keys(b.rates)).forEach(function (k) {       // a spell only one side casts: its chances are known, its numbers per fight are 0 on the other
+          [[a, b], [b, a]].forEach(function (z) {
+            if (has(z[0].rates, k) && !has(z[1].rates, k)) { var r = copy(z[0].rates[k]); ['casts', 'hits', 'crits', 'ticks', 'tickCrits', 'misses', 'dmg'].forEach(function (f) { r[f] = 0; }); z[1].rates[k] = r; }
+            if (has(z[0].cooldowns, k) && !has(z[1].cooldowns, k)) z[1].cooldowns[k] = { uses: 0, first: z[0].cooldowns[k].first, name: z[0].cooldowns[k].name };
+          });
+        });
+        out = mixed(a, b, w, ['procs'], ['dps', 'curve', 'mana', 'rates', 'cooldowns', 'execute']);
+        out.buffsWeight = w;
+        if (ra.ok && rep.ok) {
+          var near = w >= 0.5 ? rep : ra;
+          rep = mixed(ra, rep, w, ['byKey'], ['dps', 'sorted', 'petDmg', 'demonDps']);
+          rep.sd = meanSd(rep.sorted).sd; rep.notes = near.notes; rep.cautions = near.cautions;
+        } else if (rep.ok) rep = ra;
+      }
+      if (S.parts.length && rep.ok) {
+        var text = 'Buffs that were up for a part of the fight (' + S.parts.map(function (p) { return p.name; }).join(', ') + ') count by their share, not at their times.';
+        rep.notes.push(text); rep.cautions.push(text);
+      }
+      out.replay = rep;
+      out.replay.noise = rep.ok ? noiseOf() : null;
+      return out;
+    } };
+}
+function reviewOf(x, n) {
+  var WL = self.WL, dur = x.dur, steps = Math.ceil(dur - 1e-9) + 1, done = 0, own = [];
   var curves = [], manaSum = new Float64Array(steps), rows = {}, cds = {}, procs = {}, pre = 0, preT = 0, ex = 0, exT = 0, dps = [];
   var names = {};                                                 // a name in the sim's fight log -> [key, name to show]
   WL.activeConsumables(x.cfg).forEach(function (c) { names['c:' + c.name] = [c.key, c.name]; });
@@ -290,6 +450,8 @@ function makeReview(job) {
   function proc(k) { return procs[k] || (procs[k] = { gained: 0, used: 0 }); }
   function one() {
     var i = done, r = WL.simulateOnce(x.build, x.race, x.cfg, { stats: x.stats, table: x.table, seed: WL.fightParams(x.cfg, i).seed, duration: dur, log: true });
+    done++;
+    if (own.length < NOISE_FIGHTS) own.push({ dps: r.dps, log: logOf(r, x) });
     dps.push(r.dps); pre += r.preDmg; preT += r.preTime; ex += r.exDmg; exT += r.exTime;
     var per = new Float64Array(steps), logged = 0, seen = {}, mana = x.stats.maxMana, sec = 0, fires = [], meleeLogged = false;
     function use(key, name, t) {
@@ -333,11 +495,13 @@ function makeReview(job) {
     });
   }
   function finish() {
-    var out = { step: 1, iterations: n, dur: dur, dps: meanSd(dps).mean, curve: { mean: [], lo: [], hi: [] }, mana: { mean: [], max: x.stats.maxMana }, rates: {}, cooldowns: {}, procs: {} };
+    var out = { step: 1, iterations: n, dur: dur, dps: meanSd(dps).mean, curve: { mean: [], lo: [], hi: [], windowSeconds: WINDOW, windowMean: [], windowLo: [] }, mana: { mean: [], max: x.stats.maxMana }, rates: {}, cooldowns: {}, procs: {} };
     for (var s = 0; s < steps; s++) {
       var col = curves.map(function (c) { return c[s]; }).sort(ascending);
       out.curve.mean.push(sum(col) / n); out.curve.lo.push(quantile(col, 0.1)); out.curve.hi.push(quantile(col, 0.9));
       out.mana.mean.push(manaSum[s] / n);
+      var win = curves.map(function (c) { return c[s] - (s > WINDOW ? c[s - WINDOW] : 0); }).sort(ascending);   // the damage of the last 10 s (from the start before that)
+      out.curve.windowMean.push(sum(win) / n); out.curve.windowLo.push(quantile(win, 0.1));
     }
     Object.keys(rows).forEach(function (p) {
       var a = rows[p], sp = has(WL.SPELLS, a.key) ? WL.SPELLS[a.key] : null, ch = !!sp && sp.kind === 'channel';
@@ -356,13 +520,34 @@ function makeReview(job) {
     Object.keys(cds).forEach(function (k) { var c = cds[k]; out.cooldowns[k] = { uses: c.uses / n, first: c.firstSum / c.fights, name: c.name }; });
     Object.keys(procs).forEach(function (k) { out.procs[k] = { gained: procs[k].gained / n, used: procs[k].used / n }; });
     out.execute = { pct: x.cfg.fight.executePct, dpsBefore: preT ? pre / preT : 0, dpsAfter: exT ? ex / exT : 0 };
-    out.replay = rep.finish();
     return out;
   }
-  return { total: total, finish: finish, step: function (count) {
-    for (var i = 0; i < count && done < total; i++) { if (done < n) one(); else rep.one(done - n); done++; }
-    return done;
-  } };
+  return { one: one, finish: finish, own: own, average: function () { return meanSd(dps).mean; } };
+}
+// One of the sim's own fights, as the replay takes the player's casts (the input js/simclient.js makes of a record).
+function logOf(r, x) {
+  var WL = self.WL, out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: !!x.build.pet, pet: x.build.pet || null, sacrifice: x.build.sacrifice || null, petAway: 0, petIdle: 0, elsewhere: 0, reason: '' };
+  var items = {}, infusions = {}, missed = {}, up = (r.auras && r.auras['dot:immolate']) || [], raw = r.log.filter(function (e) { return e.type === 'cast' && !NO_CAST.test(e.spell); });
+  WL.activeConsumables(x.cfg).forEach(function (c) { items[c.name] = c.key; });
+  WL.activeBuffs(x.cfg).forEach(function (b) { if (b.spellDmgPct) infusions[b.name] = true; });
+  function use(key, t) { if (key) (out.items[key] = out.items[key] || []).push(t); }
+  r.log.forEach(function (e) {
+    if (e.type === 'miss' && e.n == null) (missed[e.spell] = missed[e.spell] || []).push(e.t);
+    else if (e.type === 'racial') out.racial.push(e.t);
+    else if (e.type === 'consumable') use(has(items, e.spell) ? items[e.spell] : null, e.t);
+    else if (e.type === 'trinket') out.used.push({ name: e.spell, t: e.t });
+    else if (e.type === 'buff' && e.spell === 'amplifyCurse') out.amplifyCurse.push(e.t);
+    else if (e.type === 'buff' && has(infusions, e.spell)) out.powerInfusion.push(e.t);
+  });
+  sampleOf(r.log, x.dur).forEach(function (c, i) {
+    var e = raw[i], end = e.t + (e.castTime || 0), state = '';
+    if (/^item:/.test(e.spell)) { use(e.spell.slice(5), e.t); return; }
+    if (end > x.dur) return;                                       // the fight ended before it did
+    if ((missed[e.spell] || []).some(function (t) { return Math.abs(t - (e.channel ? e.t : end)) < 0.002; })) state = 'miss';
+    if (e.spell === 'conflagrate' && up.some(function (iv) { return iv[0] <= e.t + 0.05 && iv[1] > e.t + 0.5; })) state = 'kept';
+    out.casts.push([c.t, c.end, c.key, state]);
+  });
+  return out;
 }
 
 // ---------- the player's own casts, played by the sim ----------
@@ -375,11 +560,20 @@ function makeReview(job) {
 var REPLAY = 'wclReplay', WAKE = 'wclWake', NEVER = 1e6, MAX_CASTS = 4000;
 var TRINKET_BUFFS = { 'ephemeral power': 18820, 'unstable power': 19950, 'ascendance': 22678, 'massive destruction': 19957, 'essence of sapphiron': 23046, 'obsidian insight': 21473, 'blessing of the black book': 19337 };
 var PET_NAME = { imp: 'the Imp', succubus: 'the Succubus', felhunter: 'the Felhunter', voidwalker: 'the Voidwalker' };
-function prepareReplay(x, log) {
-  var WL = self.WL, out = { ok: false, dps: null, sd: null, sorted: [], skipped: 0, casts: 0, moved: 0, movedMost: 0, reason: '', notes: [], byKey: {}, petDmg: null };
+// own: a fight of the sim itself (for the noise).
+function prepareReplay(x, log, own) {
+  var WL = self.WL, out = { ok: false, dps: null, sd: null, sorted: [], skipped: 0, casts: 0, moved: 0, movedMost: 0, reason: '', notes: [], cautions: [], byKey: {}, petDmg: null, petAway: 0, demonDps: null, noise: null };
+  function careful(text) { out.notes.push(text); out.cautions.push(text); }   // what can move the replay itself
   function no(reason) { out.reason = reason; return { runs: false, one: function () {}, finish: function () { return out; } }; }
   if (!log || typeof log !== 'object') return no('The casts of the log are not known.');
   if (typeof log.reason === 'string' && log.reason) return no(log.reason);
+  if (x.demonMissing && !own) {                                            // the sim has a demon the player did not have: the player's casts are played without one
+    var alone = copy(x.build);
+    alone.pet = null; alone.sacrifice = null;
+    log = copy(log); log.sacrifice = null;
+    x = fresh({ notes: [], dur: x.dur, n: x.n, cfg: x.cfg, build: alone, race: x.race });
+    out.notes.push('You had no demon out: your casts are played without one, so what it would have added is not called luck.');
+  }
   var dur = x.dur, build = x.build, table = x.table, all = 0, noTalent = 0, missed = 0, casts = [], cheat = {};
   // A player casts a DoT, curse or channel again when it missed: whether these landed is taken from the log, not rolled anew.
   var brand = !!(build.pet && build.talents && build.talents.demonicBrand);   // Searing Pain for the brand: cast again as well
@@ -434,22 +628,26 @@ function prepareReplay(x, log) {
         var name = String(u && u.name || '').toLowerCase();
         if (name && (name === w.fx.name.toLowerCase() || (has(TRINKET_BUFFS, name) && TRINKET_BUFFS[name] === w.id))) l.push(u.t);
       });
-      if (!l.length) out.notes.push('No use of ' + w.fx.name + ' was found in the log: it is not used here either.');
+      if (!l.length) careful('No use of ' + w.fx.name + ' was found in the log: it is not used here either.');
     }
     slots[w.slot] = times(l).map(early);
   });
   Object.keys(slots).forEach(function (k) { slots[k] = slots[k].concat([NEVER]); });   // after the last use: held, never used by itself
   cfg.options.activesTimeline = slots;
-  var away = num(log.petAway, 0, 1e6, 0);
-  if (build.pet && away > 0.1 * dur) out.notes.push('Your demon did nothing for ' + Math.round(away) + ' s; here it fights all the time.');
+  // a demon that stood still is no bad luck: its damage here counts only for the time it fought (idle: also while the player was dead)
+  var away = build.pet ? Math.min(dur, num(log.petAway, 0, 1e6, 0)) : 0, idle = build.pet ? Math.min(dur, Math.max(away, num(log.petIdle, 0, 1e6, 0))) : 0, active = 1 - idle / dur;
+  out.petAway = away;
+  if (idle > 0.1 * dur) out.notes.push('Your demon did nothing for ' + Math.round(idle) + ' s; here its damage counts only for the time it fought.');
   // casting speed: the cast bars of the log against the sim's
   var bars = casts.filter(function (c) { return table[c.k].cast > 0 && c.end - c.t > 0.5 && WL.SPELLS[c.k].kind !== 'channel' && c.k !== 'soulFire'; })
     .map(function (c) { return (c.end - c.t) * (1 + (x.stats.hastePct || 0) / 100) / table[c.k].cast; }).sort(ascending);
   if (bars.length >= 5) {
     var mid = quantile(bars, 0.5);
     out.castSpeed = Math.round(mid * 1000) / 1000;
-    if (mid < 0.96) out.notes.push('Your casts were ' + Math.round(100 * (1 / mid - 1)) + '% faster than the sim\'s: some of your haste is not known to it.');
+    if (mid < 0.96) careful('Your casts were ' + Math.round(100 * (1 / mid - 1)) + '% faster than the sim\'s: some of your haste is not known to it.');
+    if (mid > 1.04) careful('Your casts took ' + Math.round(100 * (mid - 1)) + '% longer than the sim\'s: it has haste you did not have, or something slowed you.');
   }
+  if (log.guessed === true) careful('The log does not say when your Immolate was used up: that is guessed from the order of your casts.');
   var b2 = copy(build);
   casts.forEach(function (c) { wakes.push(c.t); });
   b2.timeline = wakes.sort(ascending).map(function (t) { return { t: t, k: WAKE }; });
@@ -500,8 +698,9 @@ function prepareReplay(x, log) {
     WL.ACTIONS[REPLAY] = { label: 'replay', pick: pick };
     try {
       var r = WL.simulateOnce(b2, x.race, cfg, { stats: x.stats, table: table, seed: WL.fightParams(x.cfg, i).seed, duration: dur, log: false });
-      dps.push(r.dps); petDmg += r.petDmg; fights++;
-      Object.keys(r.bySpell).forEach(function (k) { var p = pageKey(k), q = r.bySpell[k], a; if (!q.casts && !q.dmg) return; a = agg[p] || (agg[p] = { casts: 0, dmg: 0 }); a.casts += q.casts; a.dmg += q.dmg; });
+      var pet = r.petDmg * active;
+      dps.push((r.total - r.petDmg + pet) / dur); petDmg += pet; fights++;
+      Object.keys(r.bySpell).forEach(function (k) { var p = pageKey(k), q = r.bySpell[k], a; if (!q.casts && !q.dmg) return; a = agg[p] || (agg[p] = { casts: 0, dmg: 0 }); var part = k.indexOf('pet:') === 0 ? active : 1; a.casts += q.casts * part; a.dmg += q.dmg * part; });
     } finally { restore(); delete WL.ACTIONS[REPLAY]; }
   }
   function finish() {
@@ -512,9 +711,9 @@ function prepareReplay(x, log) {
       return out;
     }
     if (out.moved > 0.05 * all) { out.reason = 'Too many casts of the log overlap: ' + Math.round(out.moved) + ' of ' + all + ' had to be moved.'; return out; }
-    if (out.forced > 0.05 * all) out.notes.push(Math.round(out.forced) + ' casts came earlier than the sim\'s cooldown allows: they are played anyway.');
-    if (out.topped > 0.1 * all) out.notes.push('The sim\'s mana was too low for ' + Math.round(out.topped) + ' of your casts: they are played anyway.');
-    out.ok = true; out.dps = m.mean; out.sd = m.sd; out.sorted = dps.slice().sort(ascending); out.petDmg = petDmg / fights;
+    if (out.forced > 0.05 * all) careful(Math.round(out.forced) + ' casts came earlier than the sim\'s cooldown allows: they are played anyway.');
+    if (out.topped > 0.1 * all) careful('The sim\'s mana was too low for ' + Math.round(out.topped) + ' of your casts: they are played anyway.');
+    out.ok = true; out.dps = m.mean; out.sd = m.sd; out.sorted = dps.slice().sort(ascending); out.petDmg = petDmg / fights; out.demonDps = out.petDmg / dur;
     Object.keys(agg).forEach(function (k) { out.byKey[k] = { casts: agg[k].casts / fights, dmg: agg[k].dmg / fights }; });
     return out;
   }
@@ -527,6 +726,7 @@ var WHATIF_MS = 15000, WHATIF_MAX = 300, WHATIF_MIN = 20, ROUND = 10;
 var STAT_ROWS = [['sp', '+10 spell power', 50, 5], ['hitPct', '+1% hit', 1, 1], ['critPct', '+1% crit', 3, 3], ['hastePct', '+1% haste', 3, 3], ['int', '+10 Intellect', 60, 6], ['spi', '+10 Spirit', 60, 6]];
 function makeWhatIf(job) {
   var WL = self.WL, x = setup(job), rows = [], notes = [], max = Math.floor(num(job.iterations, ROUND, 2000, WHATIF_MAX)), budget = num(job.budgetMs, 0, 1e6, WHATIF_MS);
+  var parts = x.buffInfo.parts;                                    // these are up all the time here
   function add(group, id, title, change, more) {
     var r = { group: group, id: id, title: title, note: '', scale: 1, diffs: [], over: false };
     Object.keys(more || {}).forEach(function (k) { r[k] = more[k]; });
@@ -555,7 +755,13 @@ function makeWhatIf(job) {
       add('buffs', m.id, e.name + (other.length ? ' instead of ' + other.join(', ') : ''), function (v) { turnOn(v.cfg, m); });
     });
     if (miss.length > 1) add('buffs', 'all', 'All of these together', function (v) { miss.forEach(function (m) { turnOn(v.cfg, m); }); });
-    if (!miss.length) notes.push('All of the sim\'s usual buffs, consumables and boss debuffs were there.');
+    parts.forEach(function (p, i) {                                // what the rest of the time would give: (1 - share) of its worth
+      add('buffs', 'part:' + p.list.charAt(0) + ':' + p.key, p.name + ' for the whole fight (you had it for ' + Math.round(100 * p.share) + '%)', function (v) {
+        v.cfg[p.list][p.key].on = false;
+      }, { scale: -1 / (1 - p.share) });
+    });
+    if (parts.length) notes.push('What you had for only a part of the fight is up all the time in the sim here, but for its own row.');
+    if (!miss.length && !parts.length) notes.push('All of the sim\'s usual buffs, consumables and boss debuffs were there.');
   } else notes.push('The sim plays with its usual buffs here, so none is missing.');
   STAT_ROWS.forEach(function (s) {
     var more = { scale: s[3] };
@@ -594,7 +800,7 @@ function makeWhatIf(job) {
     finish: function () {
       var b = meanSd(base);
       return { base: b.mean, baseErr: b.sd / Math.sqrt(base.length), iterations: done, seconds: spent / 1000, dur: x.dur, notes: notes, rows: rows.map(function (r) {
-        var m = meanSd(r.diffs), k = r.diffs.length, err = k ? m.sd / Math.sqrt(k) / r.scale : 0, d = m.mean / r.scale, sure = r.over || Math.abs(d) > 2 * err;
+        var m = meanSd(r.diffs), k = r.diffs.length, err = k ? m.sd / Math.sqrt(k) / Math.abs(r.scale) : 0, d = m.mean / r.scale, sure = r.over || Math.abs(d) > 2 * err;
         return { id: r.id, group: r.group, title: r.title, delta: d, err: err, sure: sure, note: sure ? r.note : (r.note ? r.note + ' ' : '') + 'Within the margin of error.' };
       }) };
     },

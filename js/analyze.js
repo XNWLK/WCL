@@ -7,15 +7,15 @@
 // - What the log or a missing sim does not allow is null; A.why says why, by the name of the part.
 // - Luck is never called a mistake: crits, misses, resists and procs gained are not judged.
 // - The DPS in focus[] are evaluate's costs where those cover a thing, and own estimates only for what they leave out.
-//   Together they are never more than what you were behind the sim; a row without a number has dps null.
-import { evaluate } from './evaluate.js';
+//   Each is an estimate of its own, the same whether you were ahead of the sim or behind it; a row without a number has dps null.
+import { evaluate, demonAway } from './evaluate.js';
 import { SPELLS as LIST } from './spells.js';
 
 const SHORT = 15;                   // a shorter fight is not judged (seconds)
 const OPENER = 20, EXECUTE = 35;    // the first seconds; the boss health (in %) below which Decimation counts
 const GAP = 1;                      // a pause this long is a gap, a shorter one a wait between casts
 const SLOW = 0.3;                   // a longer wait between casts counts as slow
-const MAX = { gaps: 12, applications: 60, casts: 40, rows: 30, times: 12, points: 300, curve: 1800, focus: 5, good: 4, notes: 12 };
+const MAX = { gaps: 12, applications: 60, intervals: 80, casts: 40, rows: 30, times: 12, points: 300, curve: 1800, focus: 5, good: 4, notes: 12 };
 const NO_CASTS = 'The log has no casts for this fight.';
 const NO_SIM = 'This needs the comparison with the sim.';
 const TOO_SHORT = 'Too short a fight to judge.';
@@ -196,7 +196,7 @@ function read(record, sim, SPELLS) {
   });
   L.busy = without(merge(L.bars.map(b => [b.a, b.b]), 0, T), L.dead);
   L.busySec = total(L.busy);
-  L.rate = L.noCasts || !(L.busySec > 1) || !(L.own > 0) ? 0 : L.own / L.busySec;   // what a second of your casting did
+  L.rate = L.noCasts || !(L.busySec > 1) || !(L.own > 0) ? 0 : L.own / Math.max(L.busySec, 0.1 * L.alive);   // what a second of your casting did
   L.pauses = L.noCasts ? [] : without(without([[0, T]], L.busy), L.dead);
   L.idle = total(L.pauses);
   L.simIdle = sim ? Math.max(0, sim.dur - num(sim.busy, sim.dur)) * L.scale * L.part : null;
@@ -264,8 +264,8 @@ function readDots(L) {
     const curse = d.key === COE || CURSES.indexOf(d.key) >= 0;
     if (!curse && !L.isDot(d.key)) continue;
     const ivs = d.intervals.filter(iv => iv && isNum(iv.start)).map(iv => ({ start: iv.start, end: isNum(iv.end) ? iv.end : T, applied: arr(iv.applied).filter(isNum).sort((a, b) => a - b) })).sort((a, b) => a.start - b.start);
-    const isBoss = L.boss(d.target);
-    if (isBoss) { const l = onBoss.get(d.key) || []; ivs.forEach(iv => l.push([iv.start, iv.end])); onBoss.set(d.key, l); if (!bossName.has(d.key)) bossName.set(d.key, plainName(d.name)); }
+    if (!L.boss(d.target)) continue;                        // the table is about the boss; adds are only counted (castsAdds)
+    { const l = onBoss.get(d.key) || []; ivs.forEach(iv => l.push([iv.start, iv.end])); onBoss.set(d.key, l); if (!bossName.has(d.key)) bossName.set(d.key, plainName(d.name)); }
     const list = [], f = L.info(d.key, d.id);
     ivs.forEach((iv, i) => {
       const at = iv.applied.slice();
@@ -273,7 +273,7 @@ function readDots(L) {
       at.forEach((t, j) => {
         let known = true, from = t;
         if (j === 0 && t <= 0.05 && iv.applied.indexOf(t) < 0) {       // on at the pull: only known from a cast before it
-          const pre = L.done.filter(c => c.key === d.key && !c.missed && (isNum(c.end) ? c.end : c.t) <= 0.3);
+          const pre = L.done.filter(c => c.key === d.key && !c.missed && (!c.target || L.boss(c.target)) && (isNum(c.end) ? c.end : c.t) <= 0.3);
           if (pre.length) { const c = pre[pre.length - 1]; from = isNum(c.end) ? Math.min(c.end, t) : Math.min(c.t, t); } else known = false;
         }
         const prev = list[list.length - 1];
@@ -284,7 +284,7 @@ function readDots(L) {
     });
     const ticked = L.dmg.filter(x => x.key === d.key && x.tick && place(x.target) === place(d.target)).map(x => x.t);
     const rows = list.map((q, i) => {
-      const p = list[i - 1], row = { t: q.t, left: 0, lostTicks: 0, add: !isBoss };
+      const p = list[i - 1], row = { t: q.t, left: 0, lostTicks: 0 };
       if (!p || q.fresh || !p.known || curse || !(f.every > 0) || !(f.ticks > 0) || L.noCasts) return row;
       if (d.key === 'immolate' && q.before !== null && conflag.some(t => Math.abs(t - q.before) < 0.5)) return row;   // Conflagrate took it
       const ran = q.t - p.t;
@@ -308,7 +308,7 @@ function readDots(L) {
   for (const c of L.done) {
     if (!(c.t < 0) || c.missed || !L.boss(c.target) || !L.isDot(c.key)) continue;
     const at = isNum(c.end) ? c.end : c.t, len = L.info(c.key, c.id).duration, l = onBoss.get(c.key) || [];
-    if (len > 0 && !l.some(iv => iv[1] > 0 && iv[0] <= Math.max(0, at) + 1)) { l.push([at, at + len]); onBoss.set(c.key, l); const p = puts.get(c.key) || []; p.push({ t: at, left: 0, lostTicks: 0, add: false }); puts.set(c.key, p); }
+    if (len > 0 && !l.some(iv => iv[1] > 0 && iv[0] <= Math.max(0, at) + 1)) { l.push([at, at + len]); onBoss.set(c.key, l); const p = puts.get(c.key) || []; p.push({ t: at, left: 0, lostTicks: 0 }); puts.set(c.key, p); }
   }
   const up = k => merge(onBoss.get(k) || [], 0, T);
   L.up = up;
@@ -341,7 +341,8 @@ function readDots(L) {
     }
     const lost = L.noCasts ? null : sum(all, a => a.lostTicks);
     rows.push({ key: k, name: L.forever ? L.name(k) : bossName.get(k) || L.name(k), uptime: T > 0 ? you / T : 0, simUptime: theirs === null ? null : T > 0 ? theirs / T : 0, first: all.length ? all[0].t : null,
-      applications: L.noCasts ? [] : keepApplications(all), gaps, lostTicks: lost, resists: failed, casts: L.noCasts ? null : L.count(k), curse: !L.isDot(k),
+      applications: L.noCasts ? [] : keepApplications(all), intervals: biggest(up(k), MAX.intervals, iv => iv[1] - iv[0], iv => iv[0]).map(iv => ({ start: iv[0], end: iv[1] })), gaps, lostTicks: lost, resists: failed,
+      casts: L.noCasts ? null : L.done.filter(c => c.key === k && (!c.target || L.boss(c.target))).length, castsAdds: L.noCasts ? null : L.done.filter(c => c.key === k && c.target && !L.boss(c.target)).length, curse: !L.isDot(k),
       note: bane && banes.length > 1 ? 'A Bane takes the place of the other one, so the two count together.' : null });
   }
   return rows.sort((a, b) => Math.max(num(b.simUptime), b.uptime) - Math.max(num(a.simUptime), a.uptime) || (a.key < b.key ? -1 : 1)).slice(0, 12);
@@ -397,7 +398,7 @@ function readCooldowns(L, review) {
   for (const u of arr(L.record.used)) {
     if (!u || !isNum(u.t)) continue;
     const name = plainName(u.name);
-    if (!name) continue;
+    if (!name || OTHER_SPELLS.test(name)) continue;            // a Warlock's other spells are no cooldowns of this kind
     if (!items.has(name)) items.set(name, []);
     items.get(name).push(u);
   }
@@ -414,6 +415,7 @@ function readCooldowns(L, review) {
   return rows.slice(0, 20);
 }
 
+const OTHER_SPELLS = /^(drain mana|shadow ward|banish|fear|howl of terror|health funnel|dark pact|unending breath|detect .*invisibility|demon (armor|skin)|fel armor|create .*|summon .*|inferno|ritual of .*|enslave demon|subjugate demon|sense demons|eye of kilrogg|soulstone resurrection|shoot|auto attack|fel domination)$/i;
 function procBuff(L, key) {
   const list = arr(L.record.buffs).filter(b => b && b.key === key).map(b => arr(b.intervals));
   return merge([].concat(...list).filter(iv => iv && isNum(iv.start)).map(iv => [iv.start, isNum(iv.end) ? iv.end : L.T]), 0, L.T);
@@ -469,9 +471,10 @@ function readMana(L) {
 }
 function readDemon(L) {
   const simDamage = L.sim ? num(L.sim.petDmg) * L.scale * L.part : null;
-  if (!(L.pet > 0) && !arr(L.record.pets).length && !(simDamage > 0)) return null;
+  if (!L.demonMissing && !(L.pet > 0) && !arr(L.record.pets).length && !(simDamage > 0)) return null;
   const T = L.T, hits = L.dmg.filter(d => isPet(d) && !d.tick).map(d => d.t).sort((a, b) => a - b), ph = obj(L.record.petHits);
-  let first = isNum(ph.first) ? ph.first : hits.length ? hits[0] : null, last = isNum(ph.last) ? ph.last : hits.length ? hits[hits.length - 1] : null, gaps = null;
+  const first = isNum(ph.first) ? ph.first : hits.length ? hits[0] : null, away = demonAway(L.record, L.dead);
+  let last = isNum(ph.last) ? ph.last : hits.length ? hits[hits.length - 1] : null, gaps = null;
   if (Array.isArray(ph.gaps)) gaps = ph.gaps.filter(g => g && isNum(g.from) && isNum(g.to)).map(g => [g.from, g.to]);
   else if (hits.length >= 10) { gaps = []; for (let i = 1; i < hits.length; i++) if (hits[i] - hits[i - 1] > 4) gaps.push([hits[i - 1], hits[i]]); }
   if (first !== null && gaps) {                                          // before the first and after the last hit
@@ -479,34 +482,46 @@ function readDemon(L) {
     if (last !== null && T - last > 5) gaps.push([last, T]);
     gaps = without(merge(gaps, 0, T), L.dead).filter(g => g[1] - g[0] > 4);
   }
-  const usable = gaps !== null && hits.length >= 10 && L.alive > 0;
-  return { damage: L.pet, simDamage, active: usable ? clamp(1 - sum(gaps, g => g[1] - g[0] - 2) / L.alive, 0, 1) : null,
+  // gaps: shown from 4 s; away (what is judged): the seconds without an attack for 6 s and more
+  return { damage: L.pet, simDamage, active: away.known && L.alive > 0 ? clamp(1 - away.seconds / L.alive, 0, 1) : null, away: away.known ? away.seconds : null, still: away.list.slice(0, MAX.gaps).map(g => ({ from: g[0], to: g[1] })),
     gaps: gaps ? biggest(gaps.map(g => ({ from: g[0], to: g[1] })), MAX.gaps, g => g.to - g.from, g => g.from) : null, first };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // curve and phases
 // ---------------------------------------------------------------------------------------------------------------------
-function readCurve(L, review) {
+function readCurve(L, review, A, ev) {
   const T = L.T, step = Math.max(1, Math.ceil(T / MAX.curve)), n = Math.ceil(T / step - 1e-9) + 1, per = new Array(n).fill(0);
   for (const d of L.dmg) { const i = clamp(Math.ceil(Math.max(0, d.t) / step - 1e-9), 0, n - 1); per[i] += Math.max(0, num(d.amount)); }
   const you = [];
   per.reduce((s, v, i) => (you[i] = Math.round(s + v)), 0);
   const w = Math.max(1, Math.round(10 / step));
   const rolling = you.map((v, i) => { const j = Math.max(0, i - w); return i === 0 ? 0 : Math.round(10 * (v - you[j]) / ((i - j) * step)) / 10; });
-  const sim = simCurve(L, review, n, step), worst = [];
-  if (sim && T >= 2 * 10) {
-    const found = [];
-    for (let i = w; i < n; i++) { const b = (sim[i] - sim[i - w]) - (you[i] - you[i - w]); found.push({ i, b, s: sim[i] - sim[i - w] }); }
-    found.sort((x, y) => y.b - x.b);
-    for (const f of found) {
-      if (worst.length >= 3 || !(f.b > 0.3 * f.s) || !(f.b > 0)) break;
-      const from = (f.i - w) * step, to = f.i * step;
-      if (worst.some(x => from < x.to && to > x.from)) continue;
-      worst.push({ from, to, behind: Math.round(f.b) });
-    }
+  return { step, you, rolling, worst: readWorst(L, review, A, ev, you, step, n) };
+}
+// The 10 s in which you lost the most on the sim: below what 9 of 10 of its fights do in the same 10 s, and with a reason
+// that is yours (a pause, a DoT down, dead, the demon standing still). A low number alone may be luck or the boss.
+function readWorst(L, review, A, ev, you, step, n) {
+  const T = L.T, sim = simCurve(L, review, n, step), rc = obj(review && review.curve), low = arr(rc.windowLo), worst = [], found = [];
+  if (!sim || !low.length || step !== 1 || num(review.step, 1) !== 1 || T < 20) return worst;
+  const shift = arr(rc.mean)[0] > 0 && rc.mean.length <= Math.floor(T + 0.5) ? 1 : 0;       // a curve that begins with second 1
+  const lostDots = ev && ev.dotsJudged ? [].concat(...arr(A.dots).filter(d => !d.curse && (d.simUptime >= 0.3 || BANES.indexOf(d.key) >= 0)).map(d => d.gaps.filter(g => !g.by).map(g => ({ name: BANES.indexOf(d.key) >= 0 ? 'no Bane' : d.name + ' down', iv: [[g.from, g.to]] })))) : [];
+  const part = (list, from, to) => total(merge(list, from, to));
+  for (let i = 10; i < n; i++) {
+    const least = low[i - shift], from = i - 10, to = Math.min(T, i), mine = you[i] - you[i - 10], theirs = sim[i] - sim[i - 10];
+    if (!isNum(least) || !(mine < least) || !(theirs > mine)) continue;
+    const why = [], dead = part(L.dead, from, to), idle = part(L.pauses.filter(p => p[1] - p[0] >= GAP), from, to), still = part(arr(A.demon && A.demon.still).map(g => [g.from, g.to]), from, to);
+    if (dead >= 0.5) why.push('dead for ' + sec(dead));
+    if (idle >= GAP) why.push('nothing cast for ' + sec(idle));
+    const names = [];
+    lostDots.forEach(d => { if (part(d.iv, from, to) >= 2 && names.indexOf(d.name) < 0) names.push(d.name); });
+    why.push(...names.slice(0, 3));
+    if (still >= 3 && num(L.sim && L.sim.petDmg) > 0) why.push('your demon stood still');
+    if (why.length) found.push({ from, to, behind: Math.round(theirs - mine), why: why.slice(0, 4) });
   }
-  return { step, you, rolling, worst };
+  found.sort((x, y) => y.behind - x.behind || x.from - y.from);
+  for (const f of found) if (worst.length < 3 && !worst.some(x => f.from < x.to && f.to > x.from)) worst.push(f);
+  return worst;
 }
 // The sim's average damage by second i * step (the review's curve), with a 0 in front when it has none.
 function simCurve(L, review, n, step) {
@@ -603,9 +618,9 @@ function readLuck(L, review, map) {
     }
   });
   if (!hits && !casts) return null;
-  const dps = L.T > 0 ? dmg / L.T : 0, dir = Math.abs(dps) < 0.5 ? 'about even' : (dps > 0 ? 'good' : 'bad') + ' luck worth about ' + whole(Math.abs(dps)) + ' DPS';
+  const dps = L.T > 0 ? dmg / L.T : 0, noise = num(obj(obj(review).replay).noise && review.replay.noise.luckSd), normal = noise > 0 && Math.abs(dps) <= 2 * noise && Math.abs(dps) >= 0.5 ? ', within normal luck' : '', dir = Math.abs(dps) < 0.5 ? 'about even' : (dps > 0 ? 'good' : 'bad') + ' luck worth about ' + whole(Math.abs(dps)) + ' DPS';
   return { crits: { got, expected: round(exp) }, misses: { got: missed, expected: round(missExp) }, dps: round(dps),
-    text: cut('You crit ' + times(got) + ' (about ' + whole(exp) + ' to be expected) and ' + (missed ? count(missed, 'cast', 'casts') + ' missed or ' + (missed === 1 ? 'was' : 'were') + ' resisted' : 'nothing missed') + ' (about ' + whole(missExp) + '): ' + dir + ', an estimate. Procs are not in it.', 260) };
+    text: cut('You crit ' + times(got) + ' (about ' + whole(exp) + ' to be expected) and ' + (missed ? count(missed, 'cast', 'casts') + ' missed or ' + (missed === 1 ? 'was' : 'were') + ' resisted' : 'nothing missed') + ' (about ' + whole(missExp) + '): ' + dir + normal + ', an estimate. Procs are not in it.', 260) };
 }
 function readSplit(L, review, why, ev) {
   const rep = review && review.replay;
@@ -613,14 +628,27 @@ function readSplit(L, review, why, ev) {
   if (L.noCasts) { why.split = NO_CASTS; return null; }
   if (!rep) { why.split = 'Your own casts have not been played by the sim yet.'; return null; }
   if (rep.ok !== true || !(num(rep.dps) > 0)) { why.split = plainText(rep.reason, 200) || 'Your casts could not be played by the sim.'; return null; }
-  const you = L.dps, luck = you - rep.dps, play = L.sim.dps - rep.dps, sd = num(rep.sd);
-  let text = 'Your own casts with average luck: ' + whole(rep.dps) + ' DPS. ' +
-    (Math.abs(luck) < 1 ? 'Your luck was about average' : 'You got ' + whole(Math.abs(luck)) + ' ' + (luck > 0 ? 'more' : 'less')) +
-    (Math.abs(luck) < 1 ? '. ' : sd > 0 && Math.abs(luck) <= 1.5 * sd ? ', within normal luck. ' : sd > 0 ? ', more than luck usually does (your demon, adds or buffs that came and went count here too). ' : ' from luck and what the sim cannot know. ');
-  text += play >= 1 ? 'The sim\'s casts do ' + whole(play) + ' more than yours: that is what you cast and when.' : play <= -1 ? 'Your casts did ' + whole(-play) + ' better than the sim\'s own.' : 'Your casts were as good as the sim\'s.';
-  if (num(rep.skipped) > 0) text += ' ' + count(Math.round(rep.skipped), 'cast', 'casts') + ' could not be played.';
-  if (L.total > 0 && L.bossDmg < 0.95 * L.total) text += ' Your damage on adds makes it less exact.';
-  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, text: cut(text + ' Estimates.', 420) };
+  if (L.T < SHORT) { why.split = TOO_SHORT; return null; }
+  const you = L.dps, luck = you - rep.dps, play = L.sim.dps - rep.dps, noise = obj(rep.noise), luckSd = num(noise.luckSd) > 0 ? noise.luckSd : num(rep.sd) > 0 ? rep.sd : null, playSd = num(noise.playSd) > 0 ? noise.playSd : null;
+  // what else the difference is made of: then it is neither called luck nor play
+  const reasons = arr(Array.isArray(rep.cautions) ? rep.cautions : rep.notes).map(t => plainText(t, 200)).filter(Boolean).slice(0, 6), speed = num(rep.castSpeed, 1);
+  if (speed > 0 && Math.abs(speed - 1) > 0.04 && !reasons.some(t => /(faster|slower) than the sim/i.test(t))) reasons.unshift('Your casts were ' + Math.round(100 * Math.abs(1 / speed - 1)) + '% ' + (speed < 1 ? 'faster' : 'slower') + ' than the sim\'s, so it does not have your haste right.');
+  if (L.total > 0 && L.bossDmg < 0.95 * L.total) reasons.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds; here it counts like damage on the boss.');
+  const brief = L.T < 60, judgedLuck = luckSd !== null && !reasons.length && !brief, judgedPlay = playSd !== null && !reasons.length && !brief;
+  const luckIn = luckSd !== null && Math.abs(luck) <= 2 * luckSd, playIn = playSd !== null && Math.abs(play) <= 2 * playSd;
+  let text = 'Your own casts with average luck: ' + whole(rep.dps) + ' DPS. ';
+  const gotText = 'You got ' + whole(Math.abs(luck)) + ' ' + (luck > 0 ? 'more' : 'less');
+  text += Math.abs(luck) < 1 ? 'You got about that. ' : luckIn ? gotText + ', within normal luck' + (reasons.length ? ' (but see below). ' : '. ')
+    : gotText + (reasons.length ? ', and that is not only luck (see below). ' : luckSd === null || brief ? ': luck and what the sim cannot know. ' : ', more than luck usually does (buffs that came and went count here too). ');
+  text += playIn ? 'No clear difference between your casts and the sim\'s: ' + whole(Math.abs(play)) + ' DPS is within what it varies by itself' + (reasons.length ? ' (but see below). ' : '. ')
+    : Math.abs(play) < 1 ? 'The sim\'s casts do about the same. '
+    : (play > 0 ? 'The sim\'s casts do ' + whole(play) + ' more than yours' : 'Your casts did ' + whole(-play) + ' more than the sim\'s') +
+      (reasons.length ? ', and that is not only what you cast (see below). ' : playSd === null ? '; how much that says is not known (procs and misses are in it too). ' : ': what was cast and when, with your procs and misses in it. ');
+  if (num(rep.petAway) >= 6 && num(L.sim.petDmg) > 0 && !reasons.some(t => /demon did nothing/i.test(t))) text += 'The time your demon stood still (' + sec(rep.petAway) + ') is in it. ';
+  if (brief) text += 'A fight this short says little. ';
+  if (num(rep.skipped) > 0) text += count(Math.round(rep.skipped), 'cast', 'casts') + ' could not be played. ';
+  text = cut(text + 'Estimates.', 460);
+  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, luckSd, playSd, luckClear: judgedLuck ? !luckIn : null, playClear: judgedPlay ? !playIn : null, reasons: reasons.map(t => cut(t, 220)), text };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -651,7 +679,7 @@ function readScores(L, A, ev) {
       const k = g.slice().sort((a, b) => num(simUp(sim, b)) - num(simUp(sim, a)))[0], f = L.info(k), w = f.duration > 0 && f.tickDmg > 0 ? f.tickDmg * f.ticks / f.duration : 1;
       const need = Math.max(1, theirs - 0.02 * T), got = Math.min(need, total(without(L.upFair(g), L.dead)));
       have += w * got; could += w * need;
-      g.forEach(key => { const d = A.dots.find(x => x.key === key), fi = L.info(key); if (d) have -= sum(d.applications.filter(a => !a.add), a => a.lostTicks) * (fi.tickDmg || 0); });
+      g.forEach(key => { const d = A.dots.find(x => x.key === key), fi = L.info(key); if (d) have -= num(d.lostTicks) * (fi.tickDmg || 0); });
     }
     if (!(could > 0)) add('dots', 'DoTs', null, 'The sim keeps no DoT up with this build.');
     else add('dots', 'DoTs', 100 * have / could, 'Your DoTs had ' + pct(clamp(have / could, 0, 1)) + ' of the time on the boss the sim gives them, weighted by their damage and less the ticks cut off; resists are not held against you.');
@@ -672,7 +700,8 @@ function readScores(L, A, ev) {
   else if (!A.mana) add('mana', 'Mana', null, 'Your mana is not in the log.');
   else {
     const n = A.mana.taps.length, bad = L.wasted, dry = A.mana.dry;
-    const part = (n ? 1 - bad / n : 1) * (L.alive > 0 ? 1 - Math.min(1, dry / L.alive) : 1);
+    // with few taps one spare tap is a small thing: it counts as one of four at most
+    const part = (n ? 1 - Math.min(1, bad / Math.max(n, 4)) : 1) *(L.alive > 0 ? 1 - Math.min(1, dry / L.alive) : 1);
     add('mana', 'Mana', 100 * part, (!n ? 'You cast no Life Tap' : bad ? (n - bad) + ' of your ' + n + ' Life Taps were needed' : n === 1 ? 'Your one Life Tap was needed' : 'Your ' + n + ' Life Taps were needed') +
       (dry >= 0.5 ? ', and you stood out of mana for ' + sec(dry) + '.' : ', and you did not stand about without mana.'));
   }
@@ -680,8 +709,9 @@ function readScores(L, A, ev) {
   const d = A.demon;
   if (short) add('demon', 'Demon', null, TOO_SHORT);
   else if (!d) add('demon', 'Demon', null, 'You fought without a demon.');
+  else if (L.demonMissing) add('demon', 'Demon', 0, 'Your build needs a demon and the log shows none.');
   else if (!(d.damage > 0)) add('demon', 'Demon', null, 'The log shows no damage of a demon of yours' + (num(d.simDamage) > 0 ? ' (the sim has one).' : '.'));
-  else if (d.active !== null) add('demon', 'Demon', Math.min(1, d.active / 0.97) * 100, 'Your demon was attacking for ' + pct(d.active) + ' of the time you were alive.');
+  else if (d.active !== null) add('demon', 'Demon', (1 - 2 * (1 - d.active)) * 100, 'Your demon was attacking for ' + pct(d.active) + ' of the time you were alive' + (d.away > 0 ? '; it stood still for ' + sec(d.away) + ', and each percent of that takes two points.' : '.'));
   else if (num(d.simDamage) > 0) add('demon', 'Demon', Math.min(1, d.damage / (0.9 * d.simDamage)) * 100, 'Your demon did ' + whole(d.damage) + ' damage; the sim\'s: ' + whole(d.simDamage) + '.');
   else add('demon', 'Demon', null, 'Too few attacks of your demon are in the log.');
   // survival
@@ -742,8 +772,9 @@ function readFocus(L, A, ev) {
       } else if (id === 'taps') {
         const over = arr(A.mana && A.mana.taps).filter(t => t.over), all = arr(A.mana && A.mana.taps);
         put(id, 'Fewer Life Taps', String(c.detail) + '.' + (over.length ? ' You tapped with nearly full mana at ' + listed(over.slice(0, 4).map(t => clock(t.t))) + '.' : ''), c.dps, (over.length ? over : all.slice(-Math.max(1, Math.min(L.spare, 6)))).map(t => t.t));
-      } else if (id === 'demon') {
-        const g = arr(A.demon && A.demon.gaps);
+      } else if (id === 'noDemon') put(id, 'Bring a demon', String(c.detail) + '.', c.dps > 0 ? c.dps : null, []);
+      else if (id === 'demon') {
+        const g = arr(A.demon && A.demon.still);
         put(id, 'Keep your demon attacking', String(c.detail) + '.' + (g.length ? ' No attack from ' + spans(g.slice().sort((a, b) => (b.to - b.from) - (a.to - a.from))) + '.' : ''), c.dps, g.map(x => x.from));
       } else put(id, String(c.title), String(c.detail) + '.', c.dps, []);
     }
@@ -770,12 +801,7 @@ function readFocus(L, A, ev) {
     }
     const over = arr(A.mana && A.mana.taps).filter(t => t.over);
     if (!cost('taps') && L.overTaps >= 1) more('tapsFull', 'Tap later', 'You tapped ' + times(over.length) + ' with nearly full mana, so part of it was lost.' + say(over.map(t => t.t)), 0.5 * L.overTaps * L.gcd * L.rate, over.map(t => t.t));
-    const gap = L.sim.dps - L.dps, used = sum(rows, r => r.dps), want = sum(extra, r => r.dps);
-    if (gap > 0 && want > 0) {                                // together not more than what you were behind
-      const f = Math.min(1, Math.max(0, gap - used) / want);
-      extra.forEach(r => { r.dps = f > 0.05 ? r.dps * f : null; });
-    }
-    extra.forEach(r => { if (r.dps === null || r.dps >= least) rows.push(Object.assign(r, { dps: round(r.dps), size: 0 })); });
+    extra.forEach(r => rows.push(Object.assign(r, { dps: round(r.dps), size: 0 })));
   } else if (T >= SHORT && L.total > 0) {
     // without the sim: what the log alone shows, the most time first, without numbers
     if (!L.noCasts && L.idle > Math.max(3, 0.1 * L.alive)) idleRows(null);
@@ -784,7 +810,7 @@ function readFocus(L, A, ev) {
     if (s > 0.02 * T) put('stopped', 'Finish your casts', count(L.stopped.length, 'cast', 'casts') + ' stopped after ' + sec(s) + ' in all.' + say(L.stopped.map(x => x.t)), null, L.stopped.map(x => x.t), s);
     if (ev && ev.dotsJudged) {
       for (const d of early) {
-        const lost = sum(d.applications.filter(a => !a.add), a => a.lostTicks);
+        const lost = d.lostTicks;
         if (lost >= 2) put('early:' + d.key, 'Do not cast ' + d.name + ' too early', 'Cut off ' + count(lost, 'tick', 'ticks') + ' that were still to come. At ' + earlyText(d) + '.', null, d.applications.filter(a => a.lostTicks > 0).map(a => a.t), lost * L.info(d.key).every * 0.5);
       }
       for (const d of arr(A.dots)) {
@@ -795,7 +821,7 @@ function readFocus(L, A, ev) {
     const tr = arr(A.procs).find(p => p.key === 'shadowTrance');
     if (tr && tr.wasted > 0) put('proc:shadowTrance', 'Use your Shadow Trance procs', count(tr.wasted, 'proc', 'procs') + ' of ' + tr.gained + ' ran out without an instant Shadow Bolt.' + say(tr.times), null, tr.times, tr.wasted);
   }
-  rows.sort((a, b) => (b.dps === null ? -1 : b.dps) - (a.dps === null ? -1 : a.dps) || b.size - a.size || (a.id < b.id ? -1 : 1));
+  rows.sort((a, b) => (b.id === 'noDemon') - (a.id === 'noDemon') || (b.dps === null ? -1 : b.dps) - (a.dps === null ? -1 : a.dps) || b.size - a.size || (a.id < b.id ? -1 : 1));
   return rows.filter((r, i) => rows.findIndex(x => x.id === r.id) === i).slice(0, MAX.focus).map(r => ({ id: r.id, title: r.title, detail: r.detail, dps: r.dps, times: r.times }));
 }
 // The longest time a cooldown spell lay ready.
@@ -856,6 +882,7 @@ export function analyze(input, SPELLS) {
   const ev = e0 && typeof e0 === 'object' ? e0 : evaluate(record, sim, SPELLS);
   const L = read(record, sim, SPELLS), why = {}, notes = [], T = L.T;
   L.execute = readExecute(L);
+  L.demonMissing = !!sim && sim.demonMissing === true && !(L.pet > 0);
   const A = { active: L.noCasts || !(L.alive > 0) ? null : L.busySec / L.alive, scores: [], focus: [], good: [], split: null, curve: null, phases: [], opener: null, gaps: null, waits: null, stopped: null, dots: null, cooldowns: null, procs: null, mana: null, spells: [], luck: null, demon: null, notes, why };
 
   if (L.noCasts) for (const k of ['gaps', 'waits', 'stopped', 'cooldowns', 'opener']) why[k] = NO_CASTS;
@@ -873,7 +900,7 @@ export function analyze(input, SPELLS) {
   if (!A.mana) why.mana = L.noCasts ? NO_CASTS : 'Your mana is not in the log.';
   A.demon = readDemon(L);
   if (!A.demon) why.demon = 'You fought without a demon.';
-  A.curve = T > 0 && L.dmg.length ? readCurve(L, review) : null;
+  A.curve = T > 0 && L.dmg.length ? readCurve(L, review, A, ev) : null;
   if (!A.curve) why.curve = 'The log shows no damage of yours in this fight.';
   if (T > 0) A.phases = readPhases(L, review);
 
@@ -897,13 +924,28 @@ export function analyze(input, SPELLS) {
 
   if (T > 0 && !L.execute.known && L.execute.from !== null && T >= SHORT) notes.push('The boss\'s health is not in the log: the last 35% of the time stand for the part below 35% health.');
   if (record.kill === false && L.execute.from === null && T >= SHORT) notes.push('The log does not show the boss below 35% health.');
-  if (A.focus.some(f => f.dps === null) && ev.judged) notes.push('A point without a number is already part of the others, or too small to be told apart.');
+  A.costNote = readCostNote(A, ev);
+  // how much of a clear difference the time rows explain (they do not overlap: idle, stopped, dead and the demon's own time)
+  if (A.split && A.split.playClear && A.split.play > 0 && ev.judged) {
+    const plain = arr(ev.costs).filter(c => ['idle', 'stopped', 'dead', 'demon'].indexOf(c.id) >= 0), x = sum(plain, c => c.dps);
+    if (x >= 1) notes.push('Of the ' + whole(A.split.play) + ' DPS the sim\'s casts do more than yours, ' + (x >= 0.9 * A.split.play ? 'the time lost (not casting, stopped casts, dead, the demon standing still) explains about all.' : 'the time lost (not casting, stopped casts, dead, the demon standing still) explains about ' + whole(x) + '.'));
+  }
   if (sim && ev.judged && L.total > 0 && L.bossDmg < 0.95 * L.total) notes.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds: the sim has none, so compare with care.');
   if (T > 0 && T - L.alive > 0.5) notes.push('The time you were dead counts for survival only.');
   // internal extras do not leave this file
   if (A.waits) delete A.waits.list;
   if (A.mana) { delete A.mana.dryAt; delete A.mana.endMana; }
   return clean(A);
+}
+
+// What stands under the costs: "what is left is luck" only when nothing speaks against it.
+function readCostNote(A, ev) {
+  const text = String(obj(ev).costNote || ''), sp = A.split;
+  if (!/^What is left is luck/.test(text)) return text;
+  if (A.focus.length) return 'None of the usual costs. The points to work on are above.';
+  if (!sp || (sp.play <= 0 && !sp.reasons.length) || (sp.playSd !== null && Math.abs(sp.play) <= 2 * sp.playSd)) return text;
+  if (sp.reasons.length) return 'No single mistake stands out. What is left is not only luck: ' + sp.reasons[0];
+  return 'No single mistake stands out, but the sim\'s casts do about ' + whole(sp.play) + ' DPS more than yours: look at what you cast and when.';
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -918,7 +960,7 @@ export function reviewText(A, ev, record) {
   lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + ')' : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' : ''));
   const sc = arr(A.scores).filter(s => s && isNum(s.score));
   if (sc.length) lines.push('Scores: ' + sc.map(s => s.title + ' ' + s.score).join(', '));
-  if (A.split) lines.push(cut(A.split.text, 300));
+  if (A.split) lines.push(cut(A.split.text, 320) + (arr(A.split.reasons).length ? ' ' + chatText(A.split.reasons[0], 160) : ''));
   const f = arr(A.focus);
   if (f.length) {
     lines.push('', 'What to work on first:');
@@ -939,7 +981,7 @@ function chatText(v, n) { return cut(String(v).replace(/[@`*_~|<>[\]\\#]/g, '').
 export function raidReview(list, SPELLS) {
   const fights = arr(list).filter(x => x && x.record).slice(0, 60).map(x => {
     const ev = x.ev || evaluate(x.record, x.sim || null, SPELLS || LIST);
-    return { r: x.record, ev, A: x.A || analyze({ record: x.record, sim: x.sim || null, review: x.review || null, ev }, SPELLS) };
+    return { r: x.record, sim: x.sim || null, ev, A: x.A || analyze({ record: x.record, sim: x.sim || null, review: x.review || null, ev }, SPELLS) };
   });
   const order = fights.map((f, i) => ({ f, i })).sort((a, b) => num(a.f.r.start) - num(b.f.r.start) || a.i - b.i).map(x => x.f);
   const uid = f => String(f.r.uid === undefined || f.r.uid === null ? '' : f.r.uid).slice(0, 20);
@@ -979,16 +1021,23 @@ export function raidReview(list, SPELLS) {
   const pick = i => ({ uid: cols[i].uid, name: cols[i].name, pct: bySim ? round(value(order[i])) : null, score: bySim ? null : Math.round(value(order[i])), dps: round(num(order[i].ev.dps)) });
   const usable = order.map((f, i) => i).filter(i => value(order[i]) !== null);
   const sorted = usable.slice().sort((a, b) => value(order[b]) - value(order[a]));
+  // from the first kills to the last: only when it is more than the kills vary among themselves
   let trend = null;
-  if (usable.length >= 4) {
-    const half = Math.floor(usable.length / 2), mean = l => sum(l, i => value(order[i])) / l.length, first = mean(usable.slice(0, half)), last = mean(usable.slice(-half)), d = last - first;
-    const what = bySim ? '% of the sim' : ' points';
-    trend = { first: round(first), last: round(last), change: round(d), text: Math.abs(d) < 3 ? 'About the same from the first fights to the last (' + Math.round(first) + what + ', then ' + Math.round(last) + what + ').'
-      : (d > 0 ? 'You got better over the evening: from ' : 'You got worse over the evening: from ') + Math.round(first) + what + ' to ' + Math.round(last) + what + '.' };
+  const kills = usable.filter(i => order[i].r.kill === true);
+  if (kills.length >= 6) {
+    const half = Math.floor(kills.length / 2), a = kills.slice(0, half).map(i => value(order[i])), b = kills.slice(-half).map(i => value(order[i])), mean = l => sum(l) / l.length;
+    // the error of a half's average: the spread of its fights, at the least what luck does in one fight
+    const luckOf = i => { const x = obj(order[i].sim); return bySim && num(x.dps) > 0 && num(x.sd) > 0 ? 100 * x.sd / x.dps : 2; };
+    const least = mean(kills.map(luckOf)), err = l => { const m = mean(l), v = l.length > 1 ? sum(l, x => (x - m) * (x - m)) / (l.length - 1) : 0; return Math.max(v, least * least) / l.length; };
+    const first = mean(a), last = mean(b), d = last - first, se = Math.sqrt(err(a) + err(b));
+    if (Math.abs(d) > 2 * se && Math.abs(d) >= 2) {
+      const what = bySim ? '% of the sim' : ' points';
+      trend = { first: round(first), last: round(last), change: round(d), err: round(se), text: (d > 0 ? 'You got better over the evening: from ' : 'You got worse over the evening: from ') + Math.round(first) + what + ' to ' + Math.round(last) + what + ' (' + kills.length + ' kills; more than luck usually makes).' };
+    }
   }
   return clean({ matrix, focus, scores, best: sorted.length ? pick(sorted[0]) : null, worst: sorted.length > 1 ? pick(sorted[sorted.length - 1]) : null, trend, fights: order.length });
 }
 function titleOf(c) {
-  const id = String(c.id), T = { idle: 'Keep casting', dead: 'Stay alive', stopped: 'Finish your casts', coe: 'Keep Curse of the Elements up', taps: 'Fewer Life Taps', demon: 'Keep your demon attacking', 'dot:bane': 'Keep a Bane up' };
+  const id = String(c.id), T = { idle: 'Keep casting', dead: 'Stay alive', stopped: 'Finish your casts', coe: 'Keep Curse of the Elements up', taps: 'Fewer Life Taps', demon: 'Keep your demon attacking', noDemon: 'Bring a demon', 'dot:bane': 'Keep a Bane up' };
   return own(T, id) || cut(plainName(c.title, 'Other'), 60);
 }

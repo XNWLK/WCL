@@ -36,11 +36,12 @@ function rand(seed) {                                         // small repeatabl
 
 // ---------- one sim fight → a list of actions (cast + what came of it) ----------
 const simCache = new Map();
-export function simFight({ build, dur, seed, targets, set }) {
-  const id = [build, dur, seed, targets || 1, set ? JSON.stringify(set) : ''].join('|');
+export function simFight({ build, dur, seed, targets, set, noDemon }) {
+  const id = [build, dur, seed, targets || 1, noDemon ? 1 : 0, set ? JSON.stringify(set) : ''].join('|');
   if (simCache.has(id)) return simCache.get(id);
-  const WL = loadWL(), b = WL.BUILDS.find((x) => x.key === build);
-  if (!b) throw new Error('no build ' + build);
+  const WL = loadWL(), ready = WL.BUILDS.find((x) => x.key === build);
+  if (!ready) throw new Error('no build ' + build);
+  const b = noDemon ? { ...JSON.parse(JSON.stringify(ready)), pet: null, sacrifice: null, rotation: ready.rotation.filter((a) => a !== 'searingPainBrand' && a !== 'lifeTapPet') } : ready;
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
   if (set) {
     for (const [part, keys] of [['buffs', set.buffs], ['consumables', set.cons], ['debuffs', set.debuffs]]) for (const k of Object.keys(cfg[part])) cfg[part][k].on = keys.includes(k);
@@ -48,7 +49,7 @@ export function simFight({ build, dur, seed, targets, set }) {
   if (targets > 1) { cfg.fight.targets = targets; cfg.fight.multiDot = true; }
   const r = WL.simulateOnce(b, 'orc', cfg, { seed, duration: dur, log: true });
   const out = { build: b, r, dur, actions: [], pet: [], self: [], petKind: b.pet || null };
-  const SP = WL.SPELLS, last = {}, lastDot = {};
+  const SP = WL.SPELLS, last = {}, lastDot = {}, amplified = [];
   for (const e of r.log) {
     const x = /^x(\d):(.*)$/.exec(e.spell || ''), tgt = x ? Number(x[1]) : 1, key = x ? x[2] : e.spell, slot = tgt + key;
     if (e.type === 'cast') {
@@ -74,6 +75,9 @@ export function simFight({ build, dur, seed, targets, set }) {
       out.pet.push({ t: e.t, key: key.slice(4), dmg: e.dmg, crit: !!e.crit, resisted: e.resistDmg || 0 });
     } else if (e.type === 'consumable' || e.type === 'racial' || e.type === 'trinket') {
       out.self.push({ t: e.t, use: e.spell });
+    } else if (e.type === 'buff' && e.spell === 'amplifyCurse') {
+      out.self.push({ t: e.t, use: 'Amplify Curse' });
+      amplified.push([e.t, e.t]);
     }
   }
   // Her melee is not in the sim's log: swings every 2 s that add up to the same damage.
@@ -90,6 +94,7 @@ export function simFight({ build, dur, seed, targets, set }) {
   }
   // buffs and other people's debuffs, exact intervals
   out.auras = r.auras;
+  if (amplified.length && !out.auras.amplifyCurse) out.auras = { ...out.auras, amplifyCurse: amplified };   // used up at once by the Bane it is cast with
   out.logTotal = r.total;
   simCache.set(id, out);
   return out;
@@ -222,6 +227,10 @@ export const MISTAKES = {
   tapsHigh(f) { const l = f.actions.filter((a) => a.key === 'lifeTap').slice(0, 4); for (const a of l) { a.mana = 6422; const i = f.actions.indexOf(a); f.actions.slice(Math.max(0, i - 3), i).forEach((b) => { b.mana = 6422; }); } f.truth.tapsHigh = l.length; },
   // the demon does nothing for 15 s and for 10 s
   demonGaps(f) { f.pet = f.pet.filter((p) => !(p.t > 30 && p.t < 45) && !(p.t > 90 && p.t < 100)); f.truth.demonGaps = 2; },
+  // the demon stands still for 40 s
+  demonStill(f) { f.pet = f.pet.filter((p) => !(p.t > 40 && p.t < 80)); f.truth.demonStill = 40; },
+  // no demon at all, and none was sacrificed
+  noDemon(f) { f.pet = []; f.petKind = null; f.truth.noDemon = true; },
   // nearly no crit: bad luck, not a mistake
   unlucky(f) {
     const avg = {};
@@ -242,7 +251,7 @@ export const MISTAKES = {
 const PET_NAMES = { imp: 'Zaltip', succubus: 'Veritha', felhunter: 'Grimvosh', voidwalker: 'Thogmar' };
 const PET_GAME = { imp: 416, succubus: 1863, felhunter: 417, voidwalker: 1860 };
 const PET_SPELL = { firebolt: [11763, 'Firebolt', 4], lashOfPain: [11780, 'Lash of Pain', 32], melee: [1, 'Melee', 1], brand: [1293697, 'Demonic Brand', 32] };
-const USES = { 'Blood Fury': [20572, 'Blood Fury'], 'Major Spellblasting Potion': [1251932, 'Major Spellblasting Potion'], 'Demonic / Dark Rune': [16666, 'Demonic Rune'], 'Weakness Analyzer': [1272438, 'Weakness Analyzer'] };
+const USES = { 'Blood Fury': [20572, 'Blood Fury'], 'Major Spellblasting Potion': [1251932, 'Major Spellblasting Potion'], 'Demonic / Dark Rune': [16666, 'Demonic Rune'], 'Weakness Analyzer': [1272438, 'Weakness Analyzer'], 'Amplify Curse': [18288, 'Amplify Curse'] };
 const AURAS = { bloodFury: [20572, 'Blood Fury'], spPotion: [1251932, 'Major Spellblasting Potion'], shadowTrance: [17941, 'Shadow Trance'], 'tr:trinket2': [1272438, 'Weakness Analyzer'], decimation: [440873, 'Decimation'], amplifyCurse: [18288, 'Amplify Curse'] };
 // how the buffs of other people and your consumables look in a log: [spell, name]
 export const BUFF_AURAS = {
@@ -328,7 +337,7 @@ export class Report {
     const set = c.set || usualSet(), l = [[11735, 'Demon Armor']];
     for (const k of set.buffs.concat(set.cons, Object.keys(c.fade || {}).filter((x) => !set.buffs.includes(x) && !set.cons.includes(x)))) if (BUFF_AURAS[k]) l.push(BUFF_AURAS[k]);
     const b = loadWL().BUILDS.find((x) => x.key === c.build), SAC = { imp: [18789, 'Burning Wish'], succubus: [18791, 'Touch of Shadow'] };
-    if (b && SAC[b.sacrifice]) l.push(SAC[b.sacrifice]);
+    if (b && SAC[b.sacrifice] && c.mistake !== 'noDemon') l.push(SAC[b.sacrifice]);
     return l.concat(c.auras || []);
   }
 
@@ -362,7 +371,7 @@ export class Report {
 
   // Everything one Warlock does in one fight, as API events. Returns what really happened (for the tests).
   playerEvents({ c, start, end, dur, id, bosses, add, kill, name, hp = 'points', endPct = 0 }) {
-    const rnd = rand(c.seed * 7919 + id), f = clone(simFight({ build: c.build, dur: Math.max(20, dur), seed: c.seed, targets: c.simTargets || 1, set: c.set }));
+    const rnd = rand(c.seed * 7919 + id), f = clone(simFight({ build: c.build, dur: Math.max(20, dur), seed: c.seed, targets: c.simTargets || 1, set: c.set, noDemon: c.mistake === 'noDemon' }));
     f.dur = dur; f.truth = {}; f.deaths = [];
     if (c.mistake) [].concat(c.mistake).forEach((m) => MISTAKES[m](f, rnd));
     const me = c.player, pet = f.petKind ? this.petOf(me, f.petKind) : null, ev = [];
@@ -639,6 +648,8 @@ export const SCENARIOS = {
   manaDry: { text: 'Out of mana at half time', make: () => oneFight({ build: 'destro_incin_succ', mistake: 'manaDry' }) },
   tapsHigh: { text: 'Life Tap at full mana', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'tapsHigh' }) },
   demonGaps: { text: 'The demon stands still twice', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'demonGaps' }) },
+  demonStill: { text: 'The demon stands still for 40 s', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'demonStill' }) },
+  noDemon: { text: 'A Demonology Warlock without a demon', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'noDemon' }) },
   longWaits: { text: 'A pause before every 8th cast', builds: true, make: (b) => oneFight({ build: b, mistake: 'longWaits' }) },
   lateStart: { text: 'Nothing in the first 5 seconds', make: () => oneFight({ build: 'demo_pact_fire', mistake: 'lateStart' }) },
   unlucky: { text: 'Nearly no crits', builds: true, make: (b) => oneFight({ build: b, mistake: 'unlucky' }) },

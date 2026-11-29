@@ -166,17 +166,20 @@ const STAYS = new Set(['corruption', 'baneOfAgony', 'baneOfDoom', 'siphonLife', 
 // the spells the sim can play at a set time (the worker's own list, checked by tools/check-sim.mjs)
 export const SPELL_KEYS = new Set(['curseOfElements', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn', 'soulFire',
   'shadowBolt', 'incinerate', 'searingPain', 'drainLife', 'drainSoul', 'wrack', 'hellfire', 'rainOfFire', 'deathCoil', 'lifeTap']);
+const PET_IDLE = 6;                                         // seconds without anything from the demon that count as standing still
 const RACIALS = new Set(['bloodFury', 'berserking', 'eureka']);
 const ITEMS = BUFF_MAP.filter((x) => x.kind === 'consumable' && x.seen === 'use');
 
 /**
  * What the replay needs of a record: { casts: [[start, end, spell key, '' | 'miss' | 'kept']], racial, powerInfusion, amplifyCurse,
- * items: {key: [t]}, used: [{name, t}], petOut, pet, sacrifice, petAway, elsewhere, reason }.
+ * items: {key: [t]}, used: [{name, t}], petOut, pet, sacrifice, petAway, petIdle, guessed, elsewhere, reason }.
+ * guessed: whether an Immolate stayed is taken from the order of the casts, not from the debuff's times.
+ * petAway: seconds the demon did nothing (pieces of 6 s and more) while the player was alive; petIdle: dead or alive.
  * 'kept': the Immolate stayed on the target after this Conflagrate. reason is not empty when there can be no replay.
  */
 export function replayInput(record) {
   const r = record && typeof record === 'object' ? record : {};
-  const out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: false, pet: null, sacrifice: null, petAway: 0, elsewhere: 0, reason: '' };
+  const out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: false, pet: null, sacrifice: null, petAway: 0, petIdle: 0, guessed: false, elsewhere: 0, reason: '' };
   const all = arr(r.casts), done = all.filter((c) => c.status === 'done' && !c.cut && typeof c.key === 'string' && Number.isFinite(c.t));
   if (r.noCasts === true || !all.length) { out.reason = 'The log has no casts of yours for this fight.'; return out; }
   if (done.length > 4000) { out.reason = 'Too many casts in the log.'; return out; }
@@ -198,6 +201,7 @@ export function replayInput(record) {
     const next = done.find((n) => n.t > c.t && (n.key === 'immolate' || n.key === 'conflagrate'));
     return !!next && next.key === 'conflagrate';
   };
+  out.guessed = !timed && done.some((c) => c.key === 'conflagrate');
   for (const c of done) {
     if (c.offGcd || !SPELL_KEYS.has(c.key)) continue;
     const p = place(c.target);
@@ -210,8 +214,10 @@ export function replayInput(record) {
   const pressed = (test) => done.filter((c) => test(c.key)).map((c) => c.t);
   out.racial = pressed((k) => RACIALS.has(k));
   if (!out.racial.length) out.racial = starts((b) => RACIALS.has(b.key));
+  // Amplify Curse waits for its curse: one that was up at the pull was used before the log's first cast lines
   out.amplifyCurse = pressed((k) => k === 'amplifyCurse');
-  if (!out.amplifyCurse.length) out.amplifyCurse = starts((b) => b.key === 'amplifyCurse');
+  for (const t of starts((b) => b.key === 'amplifyCurse')) if (!out.amplifyCurse.some((p) => Math.abs(p - t) < 1 || (t <= 0 && p <= 0))) out.amplifyCurse.push(t);
+  out.amplifyCurse.sort((a, b) => a - b);
   out.powerInfusion = starts((b) => b.id === 10060 || b.name === 'Power Infusion');
   for (const x of ITEMS) {
     const is = (e) => x.ids.includes(e.id);
@@ -231,8 +237,31 @@ export function replayInput(record) {
   const who = guessCharacter(r);
   out.pet = out.petOut && typeof who.pet === 'string' ? who.pet : null;
   out.sacrifice = typeof who.sacrifice === 'string' ? who.sacrifice : null;
-  if (r.petHits && typeof r.petHits === 'object') out.petAway = arr(r.petHits.gaps).reduce((n, g) => n + Math.max(0, numOr(g.to, 0) - numOr(g.from, 0)), 0);
+  if (out.petOut && r.petHits && typeof r.petHits === 'object') [out.petAway, out.petIdle] = petIdle(r);
   return out;
+}
+
+// [seconds the demon stood still while the player was alive, the same dead or alive]: gaps of 6 s and more, from the pull to the end
+function petIdle(r) {
+  const dur = numOr(r.dur, 0), h = r.petHits, gaps = arr(h.gaps).map((g) => [numOr(g.from, 0), numOr(g.to, 0)]);
+  if (Number.isFinite(h.first)) gaps.push([0, h.first]);
+  if (Number.isFinite(h.last)) gaps.push([h.last, dur]);
+  const cut = (l) => {
+    const out = [];
+    for (const [a, b] of l.map(([x, y]) => [Math.max(0, x), Math.min(dur, y)]).filter(([x, y]) => y - x >= PET_IDLE).sort((x, y) => x[0] - y[0])) {
+      const last = out[out.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]);
+    }
+    return out;
+  };
+  const idle = cut(gaps), all = idle.reduce((n, [a, b]) => n + b - a, 0);
+  let dead = 0, until = 0;
+  for (const [a, b] of arr(r.deaths).map((d) => [numOr(d.t, 0), Math.min(dur, numOr(d.until, dur))]).sort((x, y) => x[0] - y[0])) {
+    const from = Math.max(a, until);
+    for (const [p, q] of idle) dead += Math.max(0, Math.min(b, q) - Math.max(from, p));
+    until = Math.max(until, b);
+  }
+  return [Math.max(0, all - dead), all];
 }
 
 /** Worn items -> the sim's gear values ({ok, gear, known, unknown, slots, enchants, ...}); for showing what was read. */

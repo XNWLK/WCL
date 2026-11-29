@@ -263,6 +263,7 @@ function luckBox(c) {
     if (fin(sp.sim)) rows.push({ label: 'The sim', value: sp.sim, text: num(sp.sim), cls: 'sim' });
     box.append(barRows(rows));
     if (sp.text) box.append(el('p', null, sp.text));
+    if (has(sp.reasons)) box.append(hint('What else is in these differences:'), bullets(sp.reasons));
   } else {
     box.append(hint(x.reviewState === 'done' || x.reviewState === 'none' ? 'How much was luck is not known. ' + why(A, 'split') : waitText(x)));
   }
@@ -295,7 +296,7 @@ function curveBox(c) {
       series.push({ name: 'The sim on average', cls: 'sim', points: sum ? points(sim.mean, st) : points(rollingOf(sim.mean, st), st, 2) });
       if (sum && has(sim.lo) && has(sim.hi)) band = { name: '8 of 10 sim fights', cls: 'sim', points: sim.lo.map(function (v, i) { return [i * st, v, sim.hi[i]]; }).filter(function (p) { return fin(p[1]) && fin(p[2]); }) };
     }
-    const windows = sim ? list(you.worst).map(function (w) { return { from: w.from, to: w.to, label: clock(w.from) + ' to ' + clock(w.to) + ': ' + (fin(w.behind) ? num(w.behind) + ' damage behind the sim' : 'behind the sim') }; }) : [];
+    const windows = sim ? list(you.worst).map(function (w) { return { from: w.from, to: w.to, label: clock(w.from) + ' to ' + clock(w.to) + ': ' + (fin(w.behind) ? num(w.behind) + ' damage behind the sim' : 'behind the sim') + (has(w.why) ? ' (' + w.why.join(', ') + ')' : '') }; }) : [];
     holder.replaceChildren(lineChart({ title: sum ? 'Total damage' : 'DPS of the last 10 seconds', text: 'Your damage over the fight' + (sim ? ' next to the sim.' : '.'), dur: dur, series: series, band: band, windows: windows, windowName: 'Lost most on the sim' }));
   }
   a.addEventListener('click', function () { curveKind = 'sum'; draw(); });
@@ -308,7 +309,7 @@ function curveBox(c) {
 
 function phaseTable(phases, withSim) {
   const anyActive = phases.some(function (p) { return fin(p.active); });
-  return table([['Part'], ['From', 1], ['To', 1], ['DPS', 1]].concat(withSim ? [['Sim', 1]] : [], anyActive ? [['Casting', 1]] : [], anyActive && withSim ? [['Sim', 1]] : []), phases.map(function (p) {
+  return table([['Part'], ['From', 1], ['To', 1], ['DPS', 1]].concat(withSim ? [['Sim', 1]] : [], anyActive ? [['Casting', 1]] : [], anyActive && withSim ? [['Sim casting, whole fight', 1]] : []), phases.map(function (p) {
     return el('tr', null, el('th', { scope: 'row' }, p.name), td(at(p.from)), td(at(p.to)), td(fin(p.dps) ? num(p.dps) : '-'), withSim ? td(fin(p.simDps) ? num(p.simDps) : '-') : null,
       anyActive ? td(share(p.active)) : null, anyActive && withSim ? td(share(p.simActive)) : null);
   }));
@@ -316,8 +317,8 @@ function phaseTable(phases, withSim) {
 function share(v) { return fin(v) ? Math.round(v <= 1 ? v * 100 : v) + '%' : '-'; }
 
 function costList(x) {
-  const costs = x.ev.costs || [];
-  if (!costs.length) return hint(x.simState === 'wait' ? 'Comes with the comparison.' : x.simState === 'failed' ? 'Needs the comparison with the sim.' : (x.ev.judged && x.ev.dotsJudged ? 'Nothing stands out. ' : '') + (x.ev.costNote || ''));
+  const costs = x.ev.costs || [], note = (x.A && x.A.costNote) || x.ev.costNote || '';
+  if (!costs.length) return hint(x.simState === 'wait' ? 'Comes with the comparison.' : x.simState === 'failed' ? 'Needs the comparison with the sim.' : (x.ev.judged && x.ev.dotsJudged && /^What is left/.test(note) ? 'Nothing stands out. ' : '') + note);
   const max = costs.reduce(function (a, q) { return Math.max(a, q.dps || 0); }, 0) || 1, ul = el('ul', { className: 'costs' });
   costs.forEach(function (q) {
     const li = el('li', { className: 'cost' }, el('div', { className: 'line' }, el('b', null, q.title), el('span', null, q.dps > 0 ? 'about ' + dpsText(q.dps) + ' DPS' : '')));
@@ -326,7 +327,7 @@ function costList(x) {
     ul.append(li);
   });
   const box = el('div', null, ul);
-  if (x.ev.costNote) box.append(hint(x.ev.costNote));
+  if (note) box.append(hint(note));
   return box;
 }
 
@@ -372,17 +373,15 @@ function dotsTab(c) {
   if (dots.length) {
     const box = [];
     const rows = dots.slice(0, 8).map(function (d) {
-      const apps = list(d.applications), up = [];
-      let t = fin(d.first) ? d.first : 0;
-      list(d.gaps).filter(function (g) { return g.to > t; }).sort(function (a, b) { return a.from - b.from; }).forEach(function (g) { if (g.from > t) up.push({ start: t, end: g.from }); t = Math.max(t, g.to); });
-      if (t < dur && (fin(d.first) || apps.length)) up.push({ start: t, end: dur });
-      return { name: c.name(d.key, d.name), cls: groupCls(d.key, c.spells), intervals: up, points: apps.filter(function (a) { return a.lostTicks > 0; }).map(function (a) { return { t: a.t, cls: 'lostfill', line: true }; }) };
+      // the times it really was on the boss, as the log has them
+      return { name: c.name(d.key, d.name), cls: groupCls(d.key, c.spells), intervals: list(d.intervals).filter(function (v) { return fin(v.start) && fin(v.end); }), points: list(d.applications).filter(function (a) { return a.lostTicks > 0; }).map(function (a) { return { t: a.t, cls: 'lostfill', line: true }; }) };
     }).filter(function (q) { return q.intervals.length; });
     if (rows.length) {
       box.push(strips({ dur: dur, rows: rows, text: 'When each DoT was on the boss. The same numbers are in the table below.' }));
       if (rows.some(function (q) { return q.points.length; })) box.push(legendOf([['tick', 'lostfill', 'Cast again too early, ticks lost']]));
     }
-    box.push(table([['DoT'], ['Up', 1]].concat(withSim ? [['Sim', 1]] : [], [['First', 1], ['Casts', 1], ['Ticks lost', 1], ['Resisted', 1]]), dots.map(function (d) {
+    const anyAdds = dots.some(function (d) { return d.castsAdds > 0; });
+    box.push(table([['DoT'], ['Up', 1]].concat(withSim ? [['Sim', 1]] : [], [['First', 1], ['Casts on it', 1]], anyAdds ? [['On adds', 1]] : [], [['Ticks lost', 1], ['Resisted', 1]]), dots.map(function (d) {
       const lost = d.lostTicks > 0, early = list(d.applications).filter(function (a) { return a.lostTicks > 0; });
       const lostCell = td('', lost ? 'warn' : '');
       if (early.length) {
@@ -391,10 +390,10 @@ function dotsTab(c) {
         b.addEventListener('click', function () { c.goTo({ title: c.name(d.key, d.name) + ' cast again too early', times: early.map(function (a) { return a.t; }) }); });
         lostCell.append(b);
       } else lostCell.append(one(d.lostTicks));
-      return el('tr', null, el('th', { scope: 'row' }, icon(d.key, c.spells), c.name(d.key, d.name)), td(share(d.uptime)), withSim ? td(share(d.simUptime)) : null, td(at(d.first)), td(list(d.applications).length ? String(list(d.applications).length) : '-'), lostCell, td(one(d.resists)));
+      return el('tr', null, el('th', { scope: 'row' }, icon(d.key, c.spells), c.name(d.key, d.name)), td(share(d.uptime)), withSim ? td(share(d.simUptime)) : null, td(at(d.first)), td(one(d.casts)), anyAdds ? td(one(d.castsAdds)) : null, lostCell, td(one(d.resists)));
     })));
     const all = dots.filter(function (d) { return has(d.applications); });
-    if (all.length) box.push(fold('apps', 'Every cast of them', table([['When', 1], ['DoT'], ['Left on it', 1], ['Ticks lost', 1]], [].concat.apply([], all.map(function (d) {
+    if (all.length) box.push(fold('apps', 'Every time one landed on the boss', table([['When', 1], ['DoT'], ['Left on it', 1], ['Ticks lost', 1]], [].concat.apply([], all.map(function (d) {
       return d.applications.slice(0, 60).map(function (a) { return { t: a.t, row: el('tr', null, td(clock(a.t, true)), el('td', null, c.name(d.key, d.name)), td(fin(a.left) && a.left > 0 ? secs(a.left) : '-'), td(a.lostTicks > 0 ? one(a.lostTicks) : '-', a.lostTicks > 0 ? 'warn' : '')) }; });
     })).sort(function (a, b) { return a.t - b.t; }).map(function (q) { return q.row; }))));
     out.push(panel.apply(null, ['DoTs on the boss'].concat(box)));
@@ -415,7 +414,7 @@ function dotsTab(c) {
     return el('tr', null, el('th', { scope: 'row' }, icon(q.key, c.spells), c.name(q.key, q.name)), td(one(q.gained)), td(one(q.used)), td(one(q.wasted), q.wasted > 0 ? 'warn' : ''), td(secs(q.delay)));
   }))));
   const d = A.demon;
-  if (d && (fin(d.damage) || has(d.gaps))) {
+  if (d && (d.damage > 0 || d.simDamage > 0 || has(d.gaps))) {
     const facts = [];
     if (fin(d.damage)) facts.push(el('tr', null, el('th', { scope: 'row' }, 'Damage'), td(num(d.damage)), withSim ? td(fin(d.simDamage) ? num(d.simDamage) : '-') : null));
     if (fin(d.active)) facts.push(el('tr', null, el('th', { scope: 'row' }, 'Hitting'), td(share(d.active)), withSim ? td('-') : null));
@@ -610,7 +609,7 @@ function compareResult(c, m) {
   const win = function (q, side) { return q.better === side ? 'best' : ''; };
   if (has(C.rows)) box.push(table([[''], [aName, 1], [bName, 1]], C.rows.map(function (q) {
     return el('tr', null, el('th', { scope: 'row' }, q.label), td(cell(q.a), win(q, 'a')), td(cell(q.b), win(q, 'b')));
-  })), C.rows.some(function (q) { return q.better === 'a' || q.better === 'b'; }) ? hint('Bold: the better of the two.') : null);
+  })), C.rows.some(function (q) { return q.better === 'a' || q.better === 'b'; }) ? hint(C.hint || 'Bold: the better of the two.') : null);
   out.push(panel.apply(null, ['Side by side'].concat(box)));
   const cv = C.curve;
   if (cv && (has(cv.a) || has(cv.b))) {
@@ -618,7 +617,7 @@ function compareResult(c, m) {
     out.push(panel('Damage over the fight', lineChart({ title: 'Total damage', text: 'The total damage of both fights.', dur: dur, series: [{ name: aName, cls: 'you', points: points(cv.a, step) }, { name: bName, cls: 'other', points: points(cv.b, step) }] })));
   }
   const label = function (q) { return el('th', { scope: 'row' }, icon(q.key, c.spells), q.name || c.name(q.key)); };
-  const early = function (v) { return v > 0 ? ', ' + one(v) + (v === 1 ? ' tick lost' : ' ticks lost') : ''; };
+  const early = function (v) { return v > 0 ? ', ' + one(v) + (v === 1 ? ' tick lost' : ' ticks lost') + (C.perMinute ? ' a minute' : '') : ''; };
   if (has(C.dots)) out.push(panel('DoTs on the boss', table([['DoT'], [aName, 1], [bName, 1]], C.dots.map(function (q) {
     return el('tr', null, label(q), td(share(q.a) + early(q.aEarly), win(q, 'a')), td(share(q.b) + early(q.bEarly), win(q, 'b')));
   }))));

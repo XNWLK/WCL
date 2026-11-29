@@ -2,15 +2,18 @@
 // "usual" marks are checked against the vendored sim by tools/check-sim.mjs. Log content is untrusted: ids and names are only
 // looked up in Maps, and names that go on the page come from this file or as plain text from the log.
 
-// Up for at least this part of the fight = the player fought with it.
+// Up for at least this part of the fight = worth naming when the sim does not know it.
 export const SHARE = 0.5;
+// Up for less than the first part of the fight: not counted. For more than the second: counted whole. In between: by its share.
+export const PARTLY = Object.freeze([0.1, 0.9]);
 
 // kind 'buff' | 'consumable' | 'debuff' (the sim's three lists). usual: on in the sim's own default setup.
 // ids: every rank and the raid-wide version, WoW Forever and Classic. names: exact English names that mean only this.
-// seen: 'aura' (default: share >= 0.5) | 'any' (a short effect: once is enough) | 'use' (used during the fight) |
+// seen: 'aura' (default: by the share of the fight, see PARTLY) | 'any' (a short effect: once is enough) | 'use' (used during the fight) |
 //       'weapon' (an enchant on the weapon) | 'no' (cannot be seen in a log, why) | 'skip' (seen, but not counted, why)
 const B = (key, name, ids, more) => ({ kind: 'buff', key, name, ids, ...more });
 const C = (key, name, ids, more) => ({ kind: 'consumable', key, name, ids, ...more });
+const FLASKS = new Set(['flaskSupremePower', 'flaskNaturalAccuracy', 'flaskNaturalAggression', 'flaskNaturalSwiftness']);   // one at a time
 const D = (key, name, ids, more) => ({ kind: 'debuff', key, name, ids, ...more });
 export const BUFF_MAP = Object.freeze([
   B('arcaneIntellect', 'Arcane Intellect / Brilliance', [1459, 1460, 1461, 10156, 10157, 16876, 23028, 364161], { usual: true, names: ['Arcane Intellect', 'Arcane Brilliance'] }),
@@ -128,24 +131,43 @@ function ownShare(r, x, dur) {
   return best;
 }
 
+// The part of the time you were alive that a buff was up: what a death takes away is not the raid's doing.
+function aliveShares(r, dur) {
+  const deaths = list(r.deaths).map((d) => [Math.max(0, Number(d.t)), Math.min(dur, Number(d.until))]).filter(([a, b]) => b > a);
+  if (!dur || !deaths.length) return new Map();
+  const alive = dur - deaths.reduce((n, [a, b]) => n + b - a, 0), out = new Map();
+  if (!(alive > 1)) return out;
+  for (const b of list(r.buffs)) {
+    let t = 0;
+    for (const iv of list(b.intervals)) {
+      const from = Number(iv.start), to = Number(iv.end);
+      if (!(to > from)) continue;
+      t += to - from - deaths.reduce((n, [p, q]) => n + Math.max(0, Math.min(to, q) - Math.max(from, p)), 0);
+    }
+    out.set(idOf(b), Math.max(0, Math.min(1, t / alive)));
+  }
+  return out;
+}
+
 /**
  * The raid buffs, consumables and boss debuffs of a record, in the sim's keys.
- * -> { known, buffs: [key], counts: {key: n}, consumables: [key], debuffs: [key] | null (not known), engineering,
+ * partly: [{kind, key, name, share}] = up for 10% to 90% of the fight (these are in none of the key lists).
+ * -> { known, buffs: [key], counts: {key: n}, consumables: [key], debuffs: [key] | null (not known), partly, engineering,
  *      on: [names], off: [names of the sim's usual ones that were missing], unknown: [names the sim does not know], notes: [text] }
  * known false (the log does not hold the buffs): nothing is switched, the sim keeps its usual set.
  */
 export function buffsFrom(record) {
   const r = isObj(record) ? record : {}, auras = isObj(r.auras) ? r.auras : {};
-  const out = { known: auras.known === true, buffs: [], counts: {}, consumables: [], debuffs: null, engineering: false, on: [], off: [], unknown: [], notes: [] };
+  const out = { known: auras.known === true, buffs: [], counts: {}, consumables: [], debuffs: null, partly: [], engineering: false, on: [], off: [], unknown: [], notes: [] };
   if (!out.known) {
     out.notes.push('The log does not hold your buffs: the sim uses its usual raid buffs and consumables.');
     return out;
   }
   const dur = Number(r.dur) > 0 ? Number(r.dur) : 0;
-  const share = new Map(), times = new Map(), unknown = new Map(), on = new Set();
+  const share = new Map(), times = new Map(), unknown = new Map(), on = new Set(), part = new Map(), alive = aliveShares(r, dur);
   let wellFed = false;
   for (const a of list(auras.list)) {
-    const x = find(ON_YOU, a), s = shareOf(a);
+    const x = find(ON_YOU, a), s = alive.has(idOf(a)) ? alive.get(idOf(a)) : shareOf(a);
     if (x) { share.set(x, Math.min(1, (share.get(x) || 0) + s)); continue; }
     if (s < SHARE || OWN_IDS.has(idOf(a)) || OTHER_FOOD.has(idOf(a))) continue;
     const name = low(a);
@@ -163,22 +185,34 @@ export function buffsFrom(record) {
   for (const x of BUFF_MAP) {
     if (x.kind === 'debuff' || x.seen === 'weapon' || x.seen === 'no') continue;
     const s = share.get(x) || 0, n = times.get(x) || 0;
-    const up = x.seen === 'use' ? n > 0 || s > 0 : x.seen === 'any' ? s > 0 || n > 0 : s >= SHARE;
+    const up = x.seen === 'use' ? n > 0 || s > 0 : x.seen === 'any' ? s > 0 || n > 0 : s >= PARTLY[0];
     if (!up) continue;
     if (x.skip) { skipped.push(`${x.name} is not counted: ${x.skip}.`); continue; }
     if (x.key === 'bloodPact' && ownImp) continue;                // your own Imp's
     if (x.hyjal && typeof r.zone === 'string' && r.zone && !/hyjal|barrow deeps/i.test(r.zone)) { skipped.push(`${x.name} is not counted: it only works in Mount Hyjal, Hyjal Summit and the Barrow Deeps.`); continue; }
-    on.add(x);
+    if (!x.seen && s <= PARTLY[1]) part.set(x, s); else on.add(x);
     if (x.each && dur) out.counts[x.key] = Math.max(1, Math.min(5, Math.round((s * dur) / x.each)));
     if (x.hyjal && !(typeof r.zone === 'string' && r.zone)) out.notes.push(`${x.name} is counted as if the fight was in Mount Hyjal or the Barrow Deeps.`);
   }
-  for (const x of BUFF_MAP) if (x.with && on.has(BY_KEY.get('buff:' + x.with))) on.add(x);
+  for (const x of BUFF_MAP) if (x.with) { const w = BY_KEY.get('buff:' + x.with); if (on.has(w)) on.add(x); else if (part.has(w)) part.set(x, part.get(w)); }
+  // flasks and foods come one at a time: changed during the fight, the one that was up longest counts for all of it
+  const unite = (test, what) => {
+    const same = [...part].filter(([x]) => test(x)).sort((a, b) => b[1] - a[1]), full = [...on].some(test);
+    if (full) { for (const [x] of same) part.delete(x); return; }
+    if (same.length < 2) return;
+    const s = Math.min(1, same.reduce((n, [, v]) => n + v, 0));
+    for (const [x] of same.slice(1)) part.delete(x);
+    if (s > PARTLY[1]) { part.delete(same[0][0]); on.add(same[0][0]); } else part.set(same[0][0], s);
+    out.notes.push(`You had more than one ${what}; the sim counts ${same[0][0].name}.`);
+  };
+  unite((x) => FLASKS.has(x.key), 'flask');
+  unite((x) => x.food === true, 'food');
   // one of a kind: the potion and the explosive used most, one food
   for (const g of ['potion', 'explosive']) {
     const same = [...on].filter((x) => x.group === g).sort((a, b) => (times.get(b) || 0) - (times.get(a) || 0));
     for (const x of same.slice(1)) { on.delete(x); out.notes.push(`${x.name} was used too; the sim counts one kind of ${g}: ${same[0].name}.`); }
   }
-  const foods = [...on].filter((x) => x.food);
+  const foods = [...on, ...part.keys()].filter((x) => x.food);
   if (foods.length) out.notes.push('Well Fed is counted as the sim\'s food of that kind; another food may give less.');
   for (const x of foods.slice(1)) on.delete(x);
   if (wellFed && !foods.length) out.notes.push('You were Well Fed, but the log does not tell from which food: not counted.');
@@ -202,13 +236,14 @@ export function buffsFrom(record) {
       if (!x || (x.others && d.mine === true && d.other !== true)) continue;
       ds.set(x, Math.min(1, (ds.get(x) || 0) + shareOf(d) - (x.others && d.mine === true ? ownShare(r, x, dur) : 0)));   // a curse you share: the part that is not yours
     }
-    for (const [x, s] of ds) if (s >= SHARE) on.add(x);
+    for (const [x, s] of ds) if (s > PARTLY[1]) on.add(x); else if (s >= PARTLY[0]) part.set(x, s);
     out.debuffs = [];
   } else out.notes.push('The debuffs on the boss are not in the log: the sim uses its usual ones.');
 
   for (const x of BUFF_MAP) {
     if (x.kind === 'debuff' && !out.debuffs) continue;
-    if (on.has(x)) { (x.kind === 'buff' ? out.buffs : x.kind === 'consumable' ? out.consumables : out.debuffs).push(x.key); out.on.push(x.name); }
+    if (part.has(x)) out.partly.push({ kind: x.kind, key: x.key, name: x.name, share: Math.round(part.get(x) * 100) / 100 });
+    else if (on.has(x)) { (x.kind === 'buff' ? out.buffs : x.kind === 'consumable' ? out.consumables : out.debuffs).push(x.key); out.on.push(x.name); }
     else if (x.usual && !(x.key === 'buildOil' && stone !== x)) out.off.push(x.name);
   }
   out.unknown = [...unknown.values()].sort();
@@ -223,5 +258,12 @@ export function simBuffs(b) {
   const keep = (kind, l) => BUFF_MAP.filter((x) => x.kind === kind && Array.isArray(l) && l.includes(x.key)).map((x) => x.key);
   const counts = {};
   for (const x of BUFF_MAP) if (x.each && isObj(b.counts) && Object.hasOwn(b.counts, x.key)) { const n = Math.round(Number(b.counts[x.key])); if (n >= 1) counts[x.key] = Math.min(5, n); }
-  return { buffs: keep('buff', b.buffs), consumables: keep('consumable', b.consumables), debuffs: Array.isArray(b.debuffs) ? keep('debuff', b.debuffs) : null, counts, engineering: b.engineering === true };
+  const out = { buffs: keep('buff', b.buffs), consumables: keep('consumable', b.consumables), debuffs: Array.isArray(b.debuffs) ? keep('debuff', b.debuffs) : null, counts, engineering: b.engineering === true };
+  const partly = [];
+  for (const x of BUFF_MAP) {
+    const p = list(b.partly).find((y) => y.kind === x.kind && y.key === x.key), s = p ? Math.round(Number(p.share) * 100) / 100 : 0;
+    if (s > 0 && s < 1 && (x.kind !== 'debuff' || out.debuffs) && !(out[x.kind + 's'] || []).includes(x.key)) partly.push({ kind: x.kind, key: x.key, share: s });
+  }
+  if (partly.length) out.partly = partly;
+  return out;
 }

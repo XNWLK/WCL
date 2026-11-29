@@ -597,6 +597,15 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   ok(!r.buffs.some((x) => x.id === 11), 'other players\' buffs are left out');
   ok(!r.warnings.some((w) => /gear/.test(w)) && rec({}).warnings.some((w) => /gear/.test(w)), 'missing gear is said');
 }
+{ // a buff used up in the moment it came keeps its moment
+  const bf = (t, type, id) => ({ timestamp: at(t), type, sourceID: 1, targetID: 1, abilityGameID: id, fight: 2 });
+  const iv = (id, ...buffs) => { const r = rec({ buffs }), b = r.buffs.find((x) => x.id === id); return [b ? b.intervals : null, r.auras.list.some((a) => a.id === id)]; };
+  same(iv(18288, bf(20, 'applybuff', 18288), bf(20, 'removebuff', 18288)), [[{ start: 20, end: 20 }], false], 'Amplify Curse used up at once');
+  same(iv(18288, bf(0, 'applybuff', 18288), bf(0, 'removebuff', 18288), bf(40, 'applybuff', 18288), bf(41, 'removebuff', 18288)), [[{ start: 0, end: 0 }, { start: 40, end: 41 }], true], 'at 0:00');
+  same([iv(18288, bf(-1, 'applybuff', 18288), bf(-1, 'removebuff', 18288)), iv(18288, bf(-2, 'applybuff', 18288), bf(-0.5, 'removebuff', 18288)), iv(18288, bf(-2, 'applybuff', 18288), bf(0, 'removebuff', 18288)), iv(18288, bf(-1, 'removebuff', 18288))],
+    Array(4).fill([[{ start: 0, end: 0 }], false]), 'Amplify Curse just before the pull');
+  same([iv(17941, bf(-1, 'applybuff', 17941), bf(-1, 'removebuff', 17941)), iv(17941, bf(-2, 'applybuff', 17941), bf(0, 'removebuff', 17941)), iv(18288, bf(-9, 'applybuff', 18288), bf(-8, 'removebuff', 18288))], Array(3).fill([null, false]), 'other buffs from before the pull stay out');
+}
 { // auras, weapon, used
   const comb = (t, auras, more = {}) => ({ timestamp: t, type: 'combatantinfo', sourceID: 1, fight: 2, gear: [], auras, ...more });
   const A = (ability, name, stacks = 1) => ({ source: 3, ability, stacks, icon: 'x', name });
