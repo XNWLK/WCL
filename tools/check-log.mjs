@@ -568,7 +568,7 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
 { // channels
   const t1 = [2, 3, 4, 5, 6].map((t) => hit(t, 11700, 100, { tick: true }));
   let r = rec({ casts: [cast(1, 11700), begin(6.1, 11661), cast(8.6, 11661)], damage: t1, debuffs: [ev(1, 'applydebuff', 11700), ev(6, 'removedebuff', 11700)] });
-  same(r.casts[0], { t: 1, end: 6, key: 'drainLife', id: 11700, name: 'Drain Life', target: { id: 50, inst: 1, name: 'Ragnaros', boss: true }, status: 'done', instant: false, channel: true, offGcd: false, missed: false, mana: null }, 'channel, full');
+  same(r.casts[0], { t: 1, end: 6, key: 'drainLife', id: 11700, name: 'Drain Life', target: { id: 50, inst: 1, name: 'Ragnaros', boss: true }, status: 'done', instant: false, channel: true, offGcd: false, missed: false, mana: null, wait: null }, 'channel, full');
   r = rec({ casts: [cast(1, 11675), cast(7.2, 11672)], damage: [hit(4, 11675, 100, { tick: true }), hit(7, 11675, 100, { tick: true })] });
   same([r.casts[0].end, r.casts[0].status], [7, 'done'], 'channel without debuff lines: last tick');
   r = rec({ casts: [cast(1, 11675), cast(3, 11672)], damage: [hit(6, 11672, 1, { tick: true })] });
@@ -705,6 +705,55 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   }
 }
 
+{ // partial resists, health of the target
+  const at2 = (hp, max, more) => ({ resourceActor: 2, hitPoints: hp, maxHitPoints: max, ...more });
+  const r = rec({ damage: [hit(1, 11661, 500, { resisted: 100, ...at2(950, 1000) }), hit(3, 11661, 500, { resisted: 'x', ...at2(0, 0) }), hit(5, 11661, 500, { resisted: -5, ...at2(700, 1000, { resourceActor: 1 }) }),
+    hit(7, 11661, 500, at2(70, 100)), hit(7.2, 11661, 500, at2(65, 100)), hit(9, 11763, 40, { sourceID: 20, ...at2(333, 1000) }), hit(10, 11661, 500, { targetID: 51, ...at2(10, 100) }), hit(11, 11661, 500, at2(1200, 1000)),
+    hit(12, 11661, 500, at2(-1, 1000)), hit(13, 11661, 500, at2('5', 1000)), hit(14, 11661, 500, at2(NaN, 1000)), hit(15, 11661, 900, at2(0, 1000, { hitType: 2 }))] });
+  same(r.dmg.map((d) => d.resisted), [100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 'resisted');
+  same(r.dmg.map((d) => d.hp), [95, null, null, 70, 65, 33.3, 10, null, null, null, null, 0], 'health after the hit: points and percent, only the target\'s');
+  same(r.bossHp, { known: true, list: [{ t: 1, pct: 95 }, { t: 7, pct: 70 }, { t: 9, pct: 33.3 }, { t: 15, pct: 0 }] }, 'boss health, from you and the demon, not the add\'s');
+  const none = { known: false, list: [] };
+  same([rec({}).bossHp, rec({ damage: [hit(1, 11661, 5)] }).bossHp], [none, none], 'no health in the log');
+  same(rec({ damage: [1, 2, 3, 4].map((t) => hit(t, 11661, 5, at2(0, 100))) }).bossHp, none, 'always 0');
+  same(rec({ damage: [1, 2, 3, 4].map((t) => hit(t, 11661, 5, at2(100, 100))) }).bossHp, none, 'always 100');
+  same(rec({ damage: [1, 2].map((t) => hit(t, 11661, 5, at2(100, 100))) }).bossHp.known, true, 'two hits on a full boss');
+  const many = rec({ damage: Array.from({ length: 6000 }, (_, i) => hit(i / 100, 11661, 5, at2(6000 - i, 6000))) });
+  ok(many.bossHp.list.length <= 600 && many.bossHp.list.length > 100 && many.bossHp.list[many.bossHp.list.length - 1].t === 59.99, 'a thin line, with its end: ' + many.bossHp.list.length);
+  ok(many.bossHp.list.every((x, i, l) => !i || (x.t > l[i - 1].t && x.pct <= l[i - 1].pct)), 'in time order');
+  const long = rec({ damage: Array.from({ length: 4000 }, (_, i) => ({ ...hit(0, 11661, 5, at2(4000 - i, 4000)), timestamp: at(0) + i * 900 })) }, { ...B, end: B.start + 3600000 });
+  ok(long.bossHp.list.length <= 600, 'an hour: ' + long.bossHp.list.length);
+  same(rec({ damage: [hit(1, 11661, 5, at2(50, 100)), hit(2, 11661, 5, at2(40, 100))] }, { ...B, encounterID: 0, name: 'x', enemies: [{ id: 51 }] }).bossHp, none, 'no boss, no line');
+}
+{ // how long nothing was cast
+  const waits = (casts, more) => rec({ casts, ...more }).casts.map((c) => c.wait);
+  same(waits([begin(0, 11661), cast(2.5, 11661), begin(2.6, 11661), cast(5.1, 11661), cast(7.1, 11672), begin(8.6, 11661), cast(11.1, 11661)]), [null, 0.1, 2, 0, ], 'after a cast, after an instant');
+  same(waits([begin(0, 11661), cast(1, 11661), begin(1, 11668), cast(2, 11668), begin(5, 11661), cast(7.5, 11661)]), [null, 0, 2.5], 'a cast shorter than the global cooldown');
+  same(waits([cast(1, 11672), cast(2.0, 28200, { targetID: -1 }), cast(2.1, 17941, { targetID: 1 }), cast(3, 11672)]), [null, null, null, 0.5], 'off the global cooldown');
+  same(waits([begin(-2.5, 11661), cast(0.2, 11661), cast(1.2, 11672)]), [null, 1], 'a precast is the first one');
+  same(waits([begin(0, 11661), cast(2.5, 11661), cast(30, 11672), cast(31.5, 11672)], { deaths: [{ timestamp: at(10), type: 'death', targetID: 1 }] }), [null, null, 0], 'back from the dead');
+  same(waits([begin(0, 11661), cast(2.5, 11661), begin(8, 11661), cast(30, 11672)], { deaths: [{ timestamp: at(9), type: 'death', targetID: 1 }] }), [null, 5.5, null], 'dead while casting');
+  same(waits([cast(1, 11700), hit(2, 11700, 5), cast(9, 11672)], { damage: [2, 3, 4, 5, 6].map((t) => hit(t, 11700, 50, { tick: true })), debuffs: [ev(1, 'applydebuff', 11700), ev(6, 'removedebuff', 11700)] }), [null, 3], 'after a channel');
+  same(waits([begin(0, 11661), cast(1, 11672), begin(5, 11661), cast(7.5, 11661)]), [null, 0, 2.5], 'after a stopped cast');
+  // a shorter global cooldown, seen in the instants
+  const fast = [0, 1.4, 2.8, 4.2, 5.6, 7.0, 9.0].map((t) => cast(t, 11672));
+  same([waits(fast), rec({ casts: fast }).gcd, rec({}).gcd, rec({ casts: fast.slice(0, 3) }).gcd], [[null, 0, 0, 0, 0, 0, 0.6], 1.4, 1.5, 1.5], 'hasted');
+  same(rec({ casts: [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => cast(t, 11672)) }).casts.map((c) => c.wait), [null, 0, 0, 0, 0, 0], 'never below 0');
+}
+{ // the demon
+  const pet = (t, more) => hit(t, 11763, 40, { sourceID: 20, ...more });
+  const ph = (damage, more, fight) => rec({ damage, ...more }, fight).petHits;
+  const empty = { first: null, last: null, gaps: [] };
+  same([ph([]), ph([hit(3, 11661, 5), pet(3, { sourceID: 21 })])], [empty, empty], 'no demon');
+  same(ph([2, 4, 6, 8, 30, 34, 56].map((t) => pet(t))), { first: 2, last: 56, gaps: [{ from: 8, to: 30 }, { from: 34, to: 56 }] }, 'more than 4 s');
+  same(ph([10, 12].map((t) => pet(t))).gaps, [{ from: 0, to: 10 }, { from: 12, to: 60 }], 'the start and the end of the fight count');
+  same(ph([pet(1), pet(3, { hitType: 0, amount: 0 }), pet(5, { type: 'miss', amount: undefined }), pet(-2)]), { first: 1, last: 5, gaps: [{ from: 5, to: 60 }] }, 'misses count, hits before the pull do not');
+  same(ph([pet(1)], { casts: [4, 8, 12].map((t) => ({ ...cast(t, 11763), sourceID: 20 })) }), { first: 1, last: 12, gaps: [{ from: 12, to: 60 }] }, 'casts count');
+  same(rec({ casts: [{ ...cast(4, 11763), sourceID: 20 }] }).casts, [], 'but not among the player\'s');
+  const lots = ph(Array.from({ length: 100 }, (_, i) => ({ ...pet(0), timestamp: at(i * 6) })), {}, { ...B, end: B.start + 600000 });
+  ok(lots.gaps.length === 40 && lots.gaps.every((g, i, l) => g.to > g.from && (!i || g.from >= l[i - 1].to)), 'at most 40 gaps: ' + lots.gaps.length);
+}
+
 // ------------------------------------------------------------------ loadRecords
 group = 'load';
 function eventApi(all, { debuffsBySource = true, buffsByTarget = true, petsInPlayer = false, log = [] } = {}) {
@@ -772,7 +821,19 @@ const night = [
   const [r] = await loadRecords(fb, rep, [rep.fights[1]], 1);
   same([r.debuffs.length, r.debuffs[0].target.id, r.buffs.length], [1, 50, 0], 'debuffs by name');
   same([fb.log.length, fb.log.filter((q) => q.dataType === 'Buffs').length, fb.log.filter((q) => q.filterExpression).length], [9, 1, 1], 'requests: 7, one demon, one more for the debuffs; no second list of buffs');
-  ok(fb.log.every((q) => (q.includeResources === true) === (q.dataType === 'Casts')), 'resources with the casts only');
+  const resourcesOf = (api) => [...new Set(api.log.filter((q) => q.includeResources === true).map((q) => q.dataType))].sort();
+  same(resourcesOf(fb), ['Casts', 'DamageDone'], 'resources with casts and damage');
+  ok(fb.log.filter((q) => q.dataType === 'DamageDone').every((q) => q.includeResources === true), 'also for the demon');
+  const classicApi = eventApi(night);
+  await loadRecords(classicApi, { ...rep, game: 'vanilla' }, [rep.fights[1]], 1);
+  same(resourcesOf(classicApi), ['Casts'], 'other games: resources with the casts only');
+  const twin = eventApi(night);
+  await loadRecords(twin, rep, [rep.fights[1]], 1);
+  same(twin.log.length, classicApi.log.length, 'health costs no request');
+  // the demon's own cast lines, if the API sends them along with the player's
+  const withPet = eventApi([...night, { ...cast(30, 11763), sourceID: 20 }, { ...cast(31, 11763), sourceID: 2 }], { petsInPlayer: true });
+  const [pr] = await loadRecords(withPet, rep, [rep.fights[1]], 1);
+  same([pr.petHits, pr.casts.length], [{ first: 5, last: 30, gaps: [{ from: 0, to: 5 }, { from: 5, to: 30 }, { from: 30, to: 60 }] }, 1], 'demon casts count for the demon only');
   // what the hourly limit says afterwards
   const limited = { ...rep, rate: { limit: 1000, spent: 10, resetIn: 5 } };
   const rated = eventApi(night);

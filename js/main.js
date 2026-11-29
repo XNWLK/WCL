@@ -1,20 +1,30 @@
-// The page: sign-in, loading a report, and showing the result. Everything it shows is built in ui.js and timeline.js.
+// The page: sign-in, loading a report, and showing the result. Everything it shows is built in ui.js, reviewui.js and timeline.js.
+// Order of a fight: the log's facts first, then the sim's comparison, then the review; what-if only on its button.
 import { configured, token, signIn, signOut, finishSignIn } from './auth.js';
 import { parseLink, pickFights } from './links.js';
+import { GAME_HOSTS } from './config.js';
 import { makeApi, ApiError } from './api.js';
 import { loadReport, loadRecords } from './report.js';
 import { SPELLS } from './spells.js';
 import { guessCharacter, makeCharacter, simWhyNot } from './character.js';
-import { simulate } from './simclient.js';
+import * as simclient from './simclient.js';
 import { evaluate, evaluateRaid } from './evaluate.js';
-import { reportHead, raidView, fightView, characterPanel, gameName } from './ui.js';
+import { reportHead, characterPanel, gameName } from './ui.js';
+import { fightView, raidTabs } from './reviewui.js';
 import { makeTimeline } from './timeline.js';
+
+// The review's parts; the page works without them.
+const extra = { analyze: null, reviewText: null, raidReview: null, compare: null };
+const extras = Promise.all([
+  import('./analyze.js').then(function (m) { extra.analyze = m.analyze || null; extra.reviewText = m.reviewText || null; extra.raidReview = m.raidReview || null; }, function (e) { console.error(e); }),
+  import('./compare.js').then(function (m) { extra.compare = m.compare || null; }, function (e) { console.error(e); })
+]);
 
 const $ = function (id) { return document.getElementById(id); };
 const DRAFT = 'xnwlk.wcl.link', CHAR = 'xnwlk.wcl.character.', STAY = 'xnwlk.wcl.stay';
 
 // What is on the page now. `job` counts up with every new load or change, so a late answer of an older one is dropped.
-const state = { job: 0, simJob: 0, link: null, rep: null, api: null, sample: false, player: null, picked: new Set(), list: [], current: null, view: null, panel: null, edits: {}, abort: null };
+const state = { job: 0, simJob: 0, link: null, rep: null, api: null, sample: false, player: null, picked: new Set(), list: [], current: null, view: null, panel: null, edits: {}, abort: null, running: false, raidTab: 'table', shown: '' };
 const recordCache = new Map();
 let wait = 0;                                       // a short pause before the sim runs again after a change
 
@@ -82,6 +92,7 @@ async function connect() {
 function clearResult() {
   state.job++;
   stopSims();
+  dropCompare();
   state.rep = null; state.player = null; state.list = []; state.current = null; state.view = null; state.picked = new Set();
   recordCache.clear();
   $('result').hidden = true;
@@ -104,12 +115,14 @@ async function check() {
 
 async function open(api, link, sample) {
   clearResult();
+  if (location.hash !== '#' + linkHash(link)) address('');
   const job = state.job;
   state.api = api; state.link = link; state.sample = sample;
   $('go').disabled = true; $('demo').disabled = true;
   progress(sample ? 'Loading the example…' : 'Loading the report…');
   try {
     const rep = await loadReport(api, link);
+    await extras;
     if (job !== state.job) return;
     state.rep = rep;
     $('sampleNote').hidden = !sample;
@@ -169,6 +182,7 @@ function head(stale) {
 async function loadFights(uids) {
   const job = ++state.job;
   stopSims();
+  dropCompare();
   state.picked = new Set(uids);
   state.list = []; state.current = null; state.view = null;
   $('raid').hidden = $('fight').hidden = $('character').hidden = $('noSim').hidden = true;
@@ -180,14 +194,14 @@ async function loadFights(uids) {
     else message('No boss fight', state.player.name + ' is in none of the boss fights of this report.', true);
     return;
   }
-  const key = function (f) { return state.player.id + '|' + f.uid; };
+  const key = function (f) { return recordKey(state.rep, state.player.id, f.uid); };
   const missing = fights.filter(function (f) { return !recordCache.has(key(f)); });
   try {
     if (missing.length) {
       progress('Loading ' + (missing.length === 1 ? missing[0].name : missing.length + ' fights') + '…');
       const records = await loadRecords(state.api, state.rep, missing, state.player.id, function (p) { if (job === state.job) progress(progressText(p)); });
       if (job !== state.job) return;
-      records.forEach(function (r) { recordCache.set(state.player.id + '|' + r.uid, r); });
+      records.forEach(function (r) { recordCache.set(recordKey(state.rep, state.player.id, r.uid), r); });
     }
     const records = fights.map(function (f) { return recordCache.get(key(f)); }).filter(Boolean);
     progress('');
@@ -200,6 +214,8 @@ async function loadFights(uids) {
     head(true);
   }
 }
+
+function recordKey(rep, player, uid) { return rep.code + '|' + player + '|' + uid; }
 
 function progressText(p) {
   if (typeof p === 'string') return p;
@@ -220,11 +236,22 @@ function showRecords(records) {
     '. The sim only knows WoW: Forever, so there is no comparison here: the page shows what the log holds.';
   state.list = records.map(function (r, i) {
     const why = reasons[i];
-    return { record: r, ev: evaluate(r, null, SPELLS), sim: null, guess: null, simState: why ? 'none' : 'wait', simText: forever && !same ? why : '', timeline: null };
+    const x = { record: r, ev: evaluate(r, null, SPELLS), sim: null, guess: null, simState: why ? 'none' : 'wait', simText: forever && !same ? why : '', timeline: null,
+      A: null, review: null, reviewState: why ? 'none' : 'wait', reviewText: '', wi: null, cmp: null };
+    analyzeFight(x);
+    return x;
   });
   pickFight(state.list[0], false);
   raid();
   runSims();
+}
+
+// The review's own numbers, made again whenever something new is there.
+function analyzeFight(x) {
+  x.A = null;
+  if (!extra.analyze) return;
+  try { x.A = extra.analyze({ record: x.record, sim: x.sim, review: x.review, ev: x.ev }, SPELLS); } catch (e) { console.error(e); }
+  if (x.timeline) x.timeline.setReview(x.A);
 }
 
 function raid() {
@@ -232,19 +259,32 @@ function raid() {
   if (state.list.length < 2) return;
   const had = $('raid').contains(document.activeElement) ? Array.from($('raid').querySelectorAll('button')).indexOf(document.activeElement) : -1;
   const box = $('raid').querySelector('.scroll'), left = box ? box.scrollLeft : 0;
-  $('raid').replaceChildren(raidView(state.list, evaluateRaid(state.list, SPELLS), state.current, function (x) { pickFight(x, true); raid(); }));
+  let R = null;
+  if (extra.raidReview) try { R = extra.raidReview(state.list, SPELLS); } catch (e) { console.error(e); }
+  $('raid').replaceChildren(raidTabs({ list: state.list, sum: evaluateRaid(state.list, SPELLS), R: R, current: state.current, tab: state.raidTab,
+    onTab: function (id) { state.raidTab = id; }, onPick: function (x) { pickFight(x, true); raid(); } }));
   const now = $('raid').querySelector('.scroll');
   if (now) now.scrollLeft = left;
   if (had >= 0) { const b = $('raid').querySelectorAll('button')[had]; if (b) b.focus(); }
 }
 
 function pickFight(x, move) {
+  if (state.current && state.current !== x) { stopWhatIf(state.current); stopCompare(state.current); }
   state.current = x;
-  if (!x.timeline) x.timeline = makeTimeline({ record: x.record, sim: x.sim, spells: SPELLS });
-  state.view = fightView(x, { spells: SPELLS, timeline: x.timeline });
+  if (!x.timeline) {
+    x.timeline = makeTimeline({ record: x.record, sim: x.sim, spells: SPELLS });
+    x.timeline.setReview(x.A);
+  }
+  state.view = fightView(x, { spells: SPELLS, timeline: x.timeline,
+    link: function () { return state.sample ? null : permalink(x); },
+    text: function () { return reviewOf(x); },
+    canWhatIf: typeof simclient.whatIf === 'function', startWhatIf: function () { startWhatIf(x); }, stopWhatIf: function () { stopWhatIf(x); refresh(x); },
+    compare: extra.compare ? compareApi(x) : null });
   $('fight').replaceChildren(state.view.root);
   $('fight').hidden = false;
+  if (!state.sample) address(hashOf(x));
   character();
+  if (move && !state.running && needsWork()) runLoop();
   if (move) {
     const t = $('fightTitle');
     t.focus({ preventScroll: true });
@@ -252,26 +292,81 @@ function pickFight(x, move) {
   }
 }
 
-// --- The sim, one fight after the other -----------------------------------------------
+function reviewOf(x) {
+  if (!extra.reviewText || !x.A) return null;
+  try { return String(extra.reviewText(x.A, x.ev, x.record) || '') || null; } catch (e) { console.error(e); return null; }
+}
+
+// --- The sim, one fight after the other: the fight on screen first -----------------------
 function stopSims() {
   state.simJob++;
+  state.running = false;
+  state.list.forEach(stopWhatIf);
   if (state.abort) state.abort.abort();
   state.abort = null;
   clearTimeout(wait);
 }
 
-async function runSims() {
+function runSims() {
   stopSims();
-  const job = state.simJob, stop = new AbortController();
-  state.abort = stop;
-  const order = [state.current].concat(state.list.filter(function (x) { return x !== state.current; })).filter(function (x) { return x && x.simState !== 'none'; });
-  if (!order.length) return;
-  order.forEach(function (x) { x.simState = 'wait'; x.simText = ''; });
+  const all = state.list.filter(function (x) { return x.simState !== 'none'; });
+  if (!all.length) return;
+  all.forEach(function (x) { x.simState = 'wait'; x.simText = ''; x.reviewState = typeof simclient.review === 'function' ? 'wait' : 'none'; x.reviewText = ''; x.wi = null; });
   refresh(state.current);
   raid();
-  for (const x of order) {
+  runLoop();
+}
+
+// The next thing to play: the fight on screen, its review, then the other fights (their reviews when they are looked at).
+function needsWork() {
+  const c = state.current;
+  if (c && c.simState === 'wait') return { x: c, kind: 'sim' };
+  if (c && c.simState === 'done' && c.reviewState === 'wait') return { x: c, kind: 'review' };
+  const y = state.list.find(function (x) { return x.simState === 'wait'; });
+  return y ? { x: y, kind: 'sim' } : null;
+}
+
+async function runLoop() {
+  const job = state.simJob, stop = new AbortController();
+  state.abort = stop;
+  state.running = true;
+  for (let w = needsWork(); w; w = needsWork()) {
+    await (w.kind === 'sim' ? simFight(w.x, job, stop.signal) : reviewFight(w.x, job, stop.signal));
+    if (job !== state.simJob) return;
+    refresh(w.x);
+    if (w.kind === 'sim' || state.list.length > 1) raid();
+  }
+  state.running = false;
+}
+
+async function reviewFight(x, job, signal) {
+  x.reviewState = 'run';
+  x.reviewText = '';
+  const tell = function (p) {
+    if (job !== state.simJob) return;
+    x.reviewText = 'The review plays some more fights… ' + (p > 0 ? Math.round(100 * p) + '%' : '');
+    if (x === state.current && state.view) state.view.say();
+  };
+  tell(0);
+  try {
+    const review = await simclient.review({ record: x.record, character: ownCharacter(x), signal: signal }, tell);
+    if (job !== state.simJob) return;
+    x.review = review;
+    x.reviewState = 'done';
+  } catch (e) {
+    if (job !== state.simJob) return;
+    console.error(e);
+    x.review = null;
+    x.reviewState = 'failed';
+  }
+  x.reviewText = '';
+  analyzeFight(x);
+  sideBySide(x);
+}
+
+async function simFight(x, job, signal) {
     try {
-      const sim = await simulate({ record: x.record, character: ownCharacter(x), signal: stop.signal }, function (p) {
+      const sim = await simclient.simulate({ record: x.record, character: ownCharacter(x), signal: signal }, function (p) {
         if (job !== state.simJob) return;
         x.simText = 'Simulating this fight… ' + Math.round(100 * p) + '%';
         if (x === state.current && state.view) state.view.say();
@@ -279,6 +374,7 @@ async function runSims() {
       if (job !== state.simJob) return;
       x.sim = sim;
       x.ev = evaluate(x.record, sim, SPELLS);
+      x.review = null;                                // belongs to the older character
       x.simState = 'done';
       if (x === state.current && state.panel) state.panel.setSim(sim);
       if (x.timeline) x.timeline.setSim(sim);
@@ -287,16 +383,184 @@ async function runSims() {
       console.error(e);
       x.sim = null;
       x.ev = evaluate(x.record, null, SPELLS);
+      x.review = null;
       x.simState = 'failed';
       x.simText = (e && e.message ? e.message + ' ' : '') + 'The numbers from the log are complete.';
       if (x.timeline) x.timeline.setSim(null);
     }
-    refresh(x);
-    raid();
-  }
+    analyzeFight(x);
+    if (x.cmp && x.cmp.redo && x.cmp.again) x.cmp.again(); else sideBySide(x);
 }
 
-function refresh(x) { if (x === state.current && state.view) state.view.update(); }
+function refresh(x) { if (x && x === state.current && state.view) state.view.update(); }
+
+// --- What if: only on its button, only for the fight on screen -----------------------------
+async function startWhatIf(x) {
+  stopWhatIf(x);
+  if (!x.sim || typeof simclient.whatIf !== 'function') return;
+  const stop = new AbortController(), job = state.simJob, me = { state: 'run', progress: 0, result: null, text: '', stop: stop };
+  x.wi = me;
+  refresh(x);
+  const here = function () { return x.wi === me && job === state.simJob; };
+  let last = -1;
+  try {
+    const result = await simclient.whatIf({ record: x.record, character: ownCharacter(x), signal: stop.signal }, function (p) {
+      if (!here()) return;
+      me.progress = p;
+      if (Math.round(50 * p) !== last) { last = Math.round(50 * p); if (x === state.current && state.view) state.view.sayWhatIf(); }
+    });
+    if (!here()) return;
+    me.state = 'done'; me.result = result;
+  } catch (e) {
+    if (!here()) return;
+    if (!e || e.name !== 'AbortError') console.error(e);
+    me.state = 'failed'; me.text = e && e.name === 'AbortError' ? 'Stopped.' : 'The sim could not work this out. ' + (e && e.message ? e.message : '');
+  }
+  refresh(x);
+}
+function stopWhatIf(x) {
+  const w = x && x.wi;
+  if (!w || w.state !== 'run') return;
+  w.stop.abort();
+  x.wi = null;
+}
+
+// --- Compare with another fight ---------------------------------------------------------------
+function dropCompare() { state.list.forEach(stopCompare); }
+function stopCompare(x) {
+  const m = x && x.cmp;
+  if (!m) return;
+  if (m.stop) m.stop.abort();
+  if (m.state === 'load' || m.state === 'choose') x.cmp = null;
+}
+
+function compareApi(x) {
+  const rep = state.rep, me = state.player, f = rep.fights.find(function (q) { return q.uid === x.record.uid; }), groups = [];
+  const others = f ? rep.warlocks.filter(function (w) { return w.id !== me.id && takesPart(f, w); }) : [];
+  if (others.length) groups.push({ title: 'Another Warlock in this fight', items: others.map(function (w) { return { value: w.id + '|' + f.uid, label: w.name }; }) });
+  const again = f && f.encounterID > 0 ? rep.fights.filter(function (q) { return q.encounterID === f.encounterID && q.uid !== f.uid; }) : [], tries = [];
+  again.forEach(function (q) { rep.warlocks.forEach(function (w) { if (takesPart(q, w) && (w.id === me.id || again.length * rep.warlocks.length <= 40)) tries.push({ own: w.id === me.id, value: w.id + '|' + q.uid, label: (w.id === me.id ? '' : w.name + ': ') + q.name + (q.kill ? ', kill' : ', wipe') + ' after ' + clockOf(q.end - q.start) + ', ' + ago(q, rep) }); }); });
+  tries.sort(function (a, b) { return (b.own ? 1 : 0) - (a.own ? 1 : 0); });
+  if (tries.length) groups.push({ title: 'This boss again', items: tries });
+  return { groups: function () { return groups; },
+    pick: function (value) {
+      const p = value.split('|');
+      loadCompare(x, state.api, rep, Number(p[0]), p[1]);
+    },
+    link: state.sample ? null : function (text) { linkCompare(x, text); },
+    choose: function (who, uid) { const m = x.cmp; if (m && m.other) loadCompare(x, m.other.api, m.other.rep, who, uid); } };
+}
+function ago(f, rep) { return rep.startTime ? new Date(rep.startTime + f.start).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : clockOf(f.start); }
+function clockOf(ms) { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+function newCompare(x, text) {
+  stopCompare(x);
+  const m = { state: 'load', text: text, stop: new AbortController(), entry: null, result: null };
+  x.cmp = m;
+  refresh(x);
+  return m;
+}
+function failCompare(x, m, e) {
+  if (x.cmp !== m) return;
+  m.state = 'failed';
+  m.text = typeof e === 'string' ? e : e instanceof ApiError ? [e.message, HELP[e.kind] && e.kind !== 'limit' && e.kind !== 'network' ? HELP[e.kind] : ''].filter(Boolean).join(' ') : 'That did not work for these fights.';
+  if (typeof e !== 'string' && !(e instanceof ApiError)) console.error(e);
+  if (e instanceof ApiError && e.kind === 'auth' && !state.sample) { signOut(); account(true); }
+  refresh(x);
+}
+
+async function linkCompare(x, text) {
+  const link = parseLink(text);
+  if (!link || link.error) { const m = newCompare(x, ''); failCompare(x, m, (link && link.error) || 'Paste the link of a Warcraft Logs report.'); return; }
+  const m = newCompare(x, 'Loading the other report…');
+  try {
+    const api = link.code === state.rep.code ? state.api : makeApi({ getToken: function () { return token(); } });
+    const rep = link.code === state.rep.code ? state.rep : await loadReport(api, link);
+    if (x.cmp !== m) return;
+    if (!rep.warlocks.length) { failCompare(x, m, 'There is no Warlock in that report.'); return; }
+    const who = rep.warlocks.find(function (w) { return w.id === ownerOf(rep, link.source); }) || (rep.warlocks.length === 1 ? rep.warlocks[0] : null);
+    const may = function (id) { const w = rep.warlocks.find(function (q) { return q.id === id; }); return w ? rep.fights.filter(function (q) { return takesPart(q, w) && q.encounterID > 0; }) : []; };
+    const pointed = pickFights(link, rep.fights), here = who ? pointed.filter(function (q) { return takesPart(q, who); }) : [];
+    const same = here.filter(function (q) { return q.encounterID > 0 && q.encounterID === x.record.encounterID; });
+    const one = link.fight != null && here.length === 1 ? here[0] : same.length === 1 ? same[0] : null;
+    if (who && one) { loadCompare(x, api, rep, who.id, one.uid); return; }
+    const first = who || rep.warlocks[0], options = may(first.id), best = options.find(function (q) { return q.encounterID === x.record.encounterID; });
+    m.state = 'choose'; m.other = { api: api, rep: rep };
+    m.choices = { warlocks: rep.warlocks, who: first.id, fights: may, fight: best ? best.uid : null };
+    refresh(x);
+  } catch (e) { failCompare(x, m, e); }
+}
+
+async function loadCompare(x, api, rep, who, uid) {
+  const m = newCompare(x, 'Loading the other fight…');
+  const here = function () { return x.cmp === m; };
+  try {
+    const w = rep.warlocks.find(function (q) { return q.id === who; }), f = rep.fights.find(function (q) { return q.uid === uid; });
+    if (!w || !f) { failCompare(x, m, 'That fight is not in the report.'); return; }
+    const key = recordKey(rep, who, uid);
+    let record = recordCache.get(key);
+    if (!record) {
+      record = (await loadRecords(api, rep, [f], who, function (p) { if (here() && m.state === 'load') { m.text = progressText(p); if (x === state.current && state.view) state.view.sayCompare(); } }))[0];
+      if (!here()) return;
+      if (!record) { failCompare(x, m, 'That fight holds no events of ' + w.name + '.'); return; }
+      recordCache.set(key, record);
+    }
+    const noSim = simWhyNot(record), b = { record: record, sim: null, ev: evaluate(record, null, SPELLS), A: null, review: null, guess: null };
+    m.entry = b;
+    const sameWho = rep === state.rep && who === state.player.id;
+    m.again = sameWho ? function () { loadCompare(x, api, rep, who, uid); } : null;      // same player: a changed character counts for both
+    m.state = 'done';
+    m.text = noSim || 'The sim plays the other fight…';
+    again();
+    if (noSim) return;
+    b.guess = guessCharacter(record, { records: [record] });
+    const character = sameWho ? makeCharacter(state.edits, b.guess) : makeCharacter({}, b.guess);
+    b.sim = await simclient.simulate({ record: record, character: character, signal: m.stop.signal }, function (p) { if (here()) { const t = 'The sim plays the other fight… ' + Math.round(100 * p) + '%'; if (t !== m.text) { m.text = t; if (x === state.current && state.view) state.view.sayCompare(); } } });
+    if (!here()) return;
+    b.ev = evaluate(record, b.sim, SPELLS);
+    m.text = '';
+    again();
+  } catch (e) {
+    if (!here()) return;
+    if (m.state === 'done') { m.text = e && e.name === 'AbortError' ? '' : 'The sim could not play the other fight.'; if (!e || e.name !== 'AbortError') console.error(e); refresh(x); } else failCompare(x, m, e);
+  }
+  function again() {
+    const b = m.entry;
+    if (extra.analyze) try { b.A = extra.analyze({ record: b.record, sim: b.sim, review: null, ev: b.ev }, SPELLS); } catch (e) { console.error(e); }
+    sideBySide(x);
+    refresh(x);
+  }
+}
+// Made again when one of the two has new numbers.
+function sideBySide(x) {
+  const m = x.cmp;
+  if (!m || !m.entry || !extra.compare) return;
+  try { m.result = extra.compare({ record: x.record, sim: x.sim, review: x.review, ev: x.ev, A: x.A }, { record: m.entry.record, sim: m.entry.sim, ev: m.entry.ev, A: m.entry.A }, SPELLS); } catch (e) { console.error(e); m.result = null; }
+}
+
+// --- The link to a fight: #report=<code>&fight=<uid>&player=<id>&game=<version> ---------------
+function hashText(code, fight, player, game) { return 'report=' + code + '&fight=' + fight + '&player=' + player + (game && game !== 'www' ? '&game=' + game : ''); }
+function hashOf(x) { return '#' + hashText(state.rep.code, x.record.uid, state.player.id, state.link && state.link.game); }
+function linkHash(link) { return hashText(link.code, link.fight + (link.pull != null ? '.' + link.pull : ''), link.source, link.game); }
+function permalink(x) { return location.origin + location.pathname.replace(/index\.html$/, '') + hashOf(x); }
+function address(hash) {
+  state.shown = hash;
+  try { if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash); } catch (e) { /* the page works without it */ }
+}
+// Strict: every part must look right, anything else is ignored.
+function readHash(text) {
+  const m = /^#report=((?:a:)?[A-Za-z0-9]{16})&fight=(\d{1,6}(?:\.\d{1,6})?)&player=(\d{1,9})(?:&game=([a-z]{2,10}))?$/.exec(text || '');
+  if (!m || (m[4] && GAME_HOSTS.indexOf(m[4]) < 0)) return null;
+  return { code: m[1], fight: m[2], player: Number(m[3]), game: m[4] || 'www',
+    link: 'https://' + (m[4] || 'www') + '.warcraftlogs.com/reports/' + m[1] + '#fight=' + m[2] + '&source=' + m[3] };
+}
+function fromHash() {
+  const h = readHash(location.hash);
+  if (!h) return false;
+  $('link').value = h.link;
+  check();
+  return true;
+}
 
 // --- Your character -------------------------------------------------------------------
 function charKey() { return CHAR + state.rep.game + '.' + state.player.name + '.' + (state.player.server || ''); }
@@ -324,6 +588,7 @@ function character() {
   state.panel = characterPanel({ guess: guess, edits: state.edits, name: state.player.name,
     onEdit: function (edits, redraw) {
       stopSims();
+      state.list.forEach(function (x) { if (x.cmp) x.cmp.redo = true; if (x.simState !== 'none') { x.simState = 'wait'; x.reviewState = 'wait'; } });   // nothing of the old character may start again
       state.edits = edits;
       saveEdits();
       if (redraw) character();
@@ -367,6 +632,8 @@ async function start() {
   account(!!(back && back.error));
   if (back && back.error) message('Not signed in', back.error);
   else if (back && $('link').value.trim()) check();
+  else if (!back) fromHash();
+  window.addEventListener('hashchange', function () { if (location.hash !== state.shown) fromHash(); });
 }
 
 start();

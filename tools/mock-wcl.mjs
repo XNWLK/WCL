@@ -101,7 +101,24 @@ export function usualSet() {
 }
 export const NOTHING = { buffs: [], cons: ['buildOil'], debuffs: [] };   // the own stone is no one else's business
 const less = (set, ...keys) => ({ buffs: set.buffs.filter((k) => !keys.includes(k)), cons: set.cons.filter((k) => !keys.includes(k)), debuffs: set.debuffs.filter((k) => !keys.includes(k)) });
-const clone = (f) => Object.assign({}, f, { actions: f.actions.map((a) => Object.assign({}, a, { hit: a.hit && Object.assign({}, a.hit), ticks: a.ticks.map((t) => Object.assign({}, t)) })), pet: f.pet.map((p) => Object.assign({}, p)), self: f.self.slice() });
+const clone = (f) => Object.assign({}, f, { actions: f.actions.map((a) => Object.assign({}, a, { hit: a.hit && Object.assign({}, a.hit), ticks: a.ticks.map((t) => Object.assign({}, t)) })), pet: f.pet.map((p) => Object.assign({}, p)), self: f.self.map((x) => Object.assign({}, x)), auras: JSON.parse(JSON.stringify(f.auras || {})) });
+
+// Everything from a cast on happens later: cuts = [[time of a cast, seconds], ...]
+function later(f, cuts) {
+  const from = (t) => cuts.reduce((s, [c, d]) => s + (t >= c - 1e-6 ? d : 0), 0), after = (t) => cuts.reduce((s, [c, d]) => s + (t > c + 1e-6 ? d : 0), 0);
+  for (const a of f.actions) {
+    const t0 = a.t, own = from(t0), move = (t) => t + (t - t0 < 1e-6 ? own : Math.max(own, after(t)));
+    a.t = t0 + own; a.end = a.end - t0 < 1e-6 ? a.t : a.channel || a.cast ? a.end + own : move(a.end);
+    if (a.hit) a.hit.t = a.hit.t - t0 < 1e-6 ? a.t : a.cast ? a.hit.t + own : move(a.hit.t);
+    if (a.applied != null) a.applied = a.applied + own;
+    for (const k of a.ticks) k.t = a.channel ? k.t + own : move(k.t);
+  }
+  for (const p of f.pet) p.t += from(p.t);
+  for (const x of f.self) x.t += from(x.t);
+  for (const l of Object.values(f.auras || {})) for (const iv of l) { iv[0] += from(iv[0]); iv[1] += from(iv[1]); }
+  f.actions = f.actions.filter((a) => a.t < f.dur); f.self = f.self.filter((x) => x.t < f.dur); f.pet = f.pet.filter((p) => p.t <= f.dur);
+}
+const COOLDOWNS = ['conflagrate', 'shadowburn', 'soulFire', 'deathCoil', 'baneOfDoom'];
 
 // ---------- mistakes ----------
 const FILLERS = ['shadowBolt', 'incinerate', 'searingPain', 'wrack', 'drainLife', 'soulFire'];
@@ -165,6 +182,55 @@ export const MISTAKES = {
     f.self = f.self.filter((s) => s.t < at || s.t > back);
     f.deaths = [{ t: at, until: back }];
   },
+  // ---- for the reviews ----
+  // a pause of 0.9 s before every 8th cast
+  longWaits(f) {
+    const cuts = f.actions.filter((a, i) => i && i % 8 === 0).map((a) => [a.t, 0.9]);
+    later(f, cuts); f.truth.waitsAdded = cuts.length;
+  },
+  // nothing at all in the first 5 seconds
+  lateStart(f) { later(f, [[0, 5]]); f.truth.lateStart = 5; },
+  // every second Shadow Trance runs out without its instant Shadow Bolt
+  procWasted(f) {
+    const l = f.auras.shadowTrance || [];
+    let n = 0;
+    l.forEach((iv, i) => {
+      if (i % 2 === 0) return;
+      const at = f.actions.findIndex((a) => a.key === 'shadowBolt' && !a.cast && Math.abs(a.t - iv[1]) < 0.02);
+      if (at < 0) return;
+      f.actions.splice(at, 1); n++;
+      const nx = l[i + 1];
+      if (nx && nx[0] <= iv[0] + 10) { nx[0] = iv[0]; iv[2] = true; } else iv[1] = Math.min(iv[0] + 10, f.dur);   // the next proc renews it
+    });
+    f.auras.shadowTrance = l.filter((iv) => !iv[2]); f.truth.procsWasted = n;
+  },
+  // every second use of a spell with a cooldown is left out, and everything on a use button after the first
+  cooldownsHeld(f) {
+    const n = {}; let gone = 0;
+    f.actions = f.actions.filter((a) => { if (!COOLDOWNS.includes(a.key)) return true; n[a.key] = (n[a.key] || 0) + 1; if (n[a.key] % 2 === 0) { gone++; return false; } return true; });
+    f.self = f.self.filter((x) => !x.use || !(n['use ' + x.use] = (n['use ' + x.use] || 0) + 1, n['use ' + x.use] > 1));
+    f.truth.cooldownsLeft = gone;
+  },
+  // out of mana at half time: 12 s without a cast, the five casts before it show less and less mana
+  manaDry(f) {
+    const at = f.dur / 2, before = f.actions.filter((a) => a.t < at && a.end <= at + 0.1);
+    before.slice(-5).forEach((a, i) => { a.mana = [900, 620, 380, 190, 45][i]; });
+    f.actions = f.actions.filter((a) => a.end <= at + 0.1 || a.t >= at + 12);
+    f.truth.dry = { from: before.length ? before[before.length - 1].end : at, to: at + 12, low: 45 };
+  },
+  // Life Tap at full mana: the first four
+  tapsHigh(f) { const l = f.actions.filter((a) => a.key === 'lifeTap').slice(0, 4); for (const a of l) { a.mana = 6422; const i = f.actions.indexOf(a); f.actions.slice(Math.max(0, i - 3), i).forEach((b) => { b.mana = 6422; }); } f.truth.tapsHigh = l.length; },
+  // the demon does nothing for 15 s and for 10 s
+  demonGaps(f) { f.pet = f.pet.filter((p) => !(p.t > 30 && p.t < 45) && !(p.t > 90 && p.t < 100)); f.truth.demonGaps = 2; },
+  // nearly no crit: bad luck, not a mistake
+  unlucky(f) {
+    const avg = {};
+    const all = f.actions.flatMap((a) => (a.hit ? [[a.key, a.hit]] : []).concat(a.ticks.map((k) => ['t' + a.key, k]))).filter(([, h]) => h.dmg > 0);
+    for (const [k, h] of all) { const o = avg[k] || (avg[k] = [0, 0, 0, 0]); o[h.crit ? 2 : 0] += h.dmg; o[h.crit ? 3 : 1]++; }
+    let n = 0, i = 0;
+    for (const [k, h] of all) if (h.crit && ++i % 8) { const o = avg[k], f2 = o[1] && o[3] ? Math.max(1.4, (o[2] / o[3]) / (o[0] / o[1])) : 1.5; h.crit = false; h.dmg = Math.round(h.dmg / f2); n++; }
+    f.truth.critsTaken = n;
+  },
   // six of ten casts go to adds
   adds(f, rnd) {
     for (const a of f.actions) if (a.tgt === 1 && rnd() < 0.65) a.tgt = 100 + Math.floor(rnd() * 5);
@@ -223,7 +289,7 @@ export class Report {
     const players = opt.casters.map((c) => c.player).concat(opt.others || []);
     const pets = new Set();
     for (const c of opt.casters) {
-      const t = this.playerEvents({ c, start, end, dur, id, bosses, add, kill: opt.kill !== false, name: opt.name });
+      const t = this.playerEvents({ c, start, end, dur, id, bosses, add, kill: opt.kill !== false, name: opt.name, hp: opt.hp || 'points', endPct: opt.trash || opt.kill !== false ? 0 : opt.bossPct || 23.45 });
       t.uid = opt.parent ? id + '.' + opt.pullId : String(id); t.start = start; t.boss = opt.name;
       for (const p of t.pets) pets.add(p);
       this.truth.push(t);
@@ -295,12 +361,21 @@ export class Report {
   }
 
   // Everything one Warlock does in one fight, as API events. Returns what really happened (for the tests).
-  playerEvents({ c, start, end, dur, id, bosses, add, kill, name }) {
+  playerEvents({ c, start, end, dur, id, bosses, add, kill, name, hp = 'points', endPct = 0 }) {
     const rnd = rand(c.seed * 7919 + id), f = clone(simFight({ build: c.build, dur: Math.max(20, dur), seed: c.seed, targets: c.simTargets || 1, set: c.set }));
     f.dur = dur; f.truth = {}; f.deaths = [];
     if (c.mistake) [].concat(c.mistake).forEach((m) => MISTAKES[m](f, rnd));
     const me = c.player, pet = f.petKind ? this.petOf(me, f.petKind) : null, ev = [];
-    const truth = { player: me.id, name: me.name, build: c.build, dur, total: 0, own: 0, pet: 0, bossDmg: 0, casts: {}, stopped: 0, early: 0, earlyTicks: 0, byKey: {}, deaths: f.deaths, pets: pet ? [pet.id] : [], extra: f.truth, simDps: f.r.dps };
+    const truth = { player: me.id, name: me.name, build: c.build, dur, total: 0, own: 0, pet: 0, bossDmg: 0, casts: {}, stopped: 0, early: 0, earlyTicks: 0, byKey: {}, deaths: f.deaths, pets: pet ? [pet.id] : [], extra: f.truth, simDps: f.r.dps,
+      hp: { mode: hp, endPct }, waits: [], petTimes: [], procs: {}, uses: {}, taps: [], lowMana: Infinity, resisted: 0, crits: 0 };
+    // the boss's health falls in a straight line
+    const hpPct = (t) => Math.max(0, 100 - (100 - endPct) * Math.max(0, Math.min(dur, t)) / dur);
+    truth.hpAt = hpPct;
+    const health = (n, t) => {
+      if (hp === 'none') return null;
+      const share = n >= 100 ? Math.max(0.05, 1 - (t % 20) / 20) : hpPct(t) / 100, max = hp === 'percent' ? 100 : hp === 'zero' ? 0 : n >= 100 ? 42000 : 1250000;
+      return { resourceActor: 2, classResources: [{ amount: 0, max: 0, type: 0 }], hitPoints: Math.round(share * max), maxHitPoints: max, spellPower: 0, attackPower: 0, armor: 3700, x: 120, y: 240, facing: 157, mapID: 1, itemLevel: 63 };
+    };
     const at = (t) => start + Math.round(t * 1000);
     const push = (t, o) => { const ts = at(t); if (ts > end || t < -5) return null; if (c.noCasts && /cast$/.test(o.type)) return o; const e = Object.assign({ timestamp: ts }, o, { fight: id }); ev.push(e); return e; };
     const tgt = (n) => {
@@ -310,8 +385,10 @@ export class Report {
     };
     const res = (a) => ({ resourceActor: 1, classResources: [{ amount: Math.max(0, Math.round(a.mana)), max: Math.round(f.r.maxMana || f.maxMana || 6422), type: 0 }], hitPoints: 4000, maxHitPoints: 4000, spellPower: 500, attackPower: 100, armor: 900, x: 100, y: 200, facing: 10, mapID: 1, itemLevel: 60 });
     const dmgOf = (key, t, n, o, src) => {
-      const e = push(t, Object.assign({ type: 'damage', sourceID: src || me.id }, tgt(n), o));
+      const e = push(t, Object.assign({ type: 'damage', sourceID: src || me.id }, tgt(n), o, health(n, t)));
       if (!e) return;
+      truth.resisted += o.resisted || 0; if (!src && o.hitType === 2) truth.crits++;
+      if (src) truth.petTimes.push(t);
       const sum = (o.amount || 0) + (o.absorbed || 0);
       truth.total += sum; if (src) truth.pet += sum; else truth.own += sum;
       if (n < 100) truth.bossDmg += sum;
@@ -321,6 +398,13 @@ export class Report {
     // actions
     const dots = [];
     f.actions.sort((a, b) => a.t - b.t);
+    if (!c.noCasts) f.actions.forEach((a, i) => {
+      const b = f.actions[i - 1];
+      if (a.t > dur) return;
+      if (!b) { truth.waits.push({ t: a.t, key: a.key, wait: null }); return; }
+      const free = Math.max(b.missed && b.channel ? b.t : Math.min(b.end, a.t), b.t + (b.gcd || 1.5));
+      truth.waits.push({ t: a.t, key: a.key, wait: f.deaths.some((d) => d.t >= b.t && d.t <= a.t) ? null : Math.max(0, a.t - free) });
+    });
     for (const a of f.actions) {
       const ab = this.spell(a.key, c.ranks), T = tgt(a.tgt), base = Object.assign({ sourceID: me.id }, T, { abilityGameID: ab });
       if (a.cast > 0) push(a.t, Object.assign({ type: 'begincast' }, base));
@@ -329,7 +413,13 @@ export class Report {
       if (done > dur) continue;
       const ok = push(done, Object.assign({ type: 'cast' }, base, res(a)));
       if (!ok) continue;
-      if (!c.noCasts) truth.casts[a.key] = (truth.casts[a.key] || 0) + 1;
+      // a channel the end of the fight cuts off before its first tick is no cast
+      if (!c.noCasts && !(a.channel && !a.missed && dur - a.t < 3.5 && !a.ticks.some((k) => k.t <= dur))) {
+        truth.casts[a.key] = (truth.casts[a.key] || 0) + 1;
+        (truth.uses[a.key] = truth.uses[a.key] || []).push(done);
+        if (a.key === 'lifeTap') truth.taps.push({ t: done, mana: Math.round(a.mana) });
+        truth.lowMana = Math.min(truth.lowMana, Math.max(0, Math.round(a.mana)));
+      }
       if (a.missed) { dmgOf(a.key, done, a.tgt, { abilityGameID: ab, hitType: 14, amount: 0 }); continue; }
       if (a.hit) dmgOf(a.key, a.hit.t, a.tgt, Object.assign({ abilityGameID: ab, hitType: a.hit.crit ? 2 : 1, amount: Math.round(a.hit.dmg) }, a.hit.resisted ? { resisted: a.hit.resisted } : {}));
       if (a.channel) {
@@ -357,10 +447,15 @@ export class Report {
       const b = AURAS[k], d = DEBUFF_AURAS[k], x = b || d;
       if (!x) continue;
       const ab = this.ability(x[0], x[1], 32), base = { sourceID: me.id, targetID: b ? me.id : bosses[0].id, abilityGameID: ab };
-      for (const [p, q] of iv) { if (p >= dur || died(p) || (c.mistake === 'idleHalf' && p > dur / 2)) continue; push(p, Object.assign({ type: b ? 'applybuff' : 'applydebuff' }, base)); push(Math.min(q, dur), Object.assign({ type: b ? 'removebuff' : 'removedebuff' }, base)); }
+      for (const [p, q] of iv) {
+        if (p >= dur || died(p) || (c.mistake === 'idleHalf' && p > dur / 2)) continue;
+        if (b) { const o = truth.procs[k] || (truth.procs[k] = { gained: 0, used: 0 }); o.gained++; if (k === 'shadowTrance' && f.actions.some((a) => a.key === 'shadowBolt' && !a.cast && Math.abs(a.t - q) < 0.02)) o.used++; }
+        push(p, Object.assign({ type: b ? 'applybuff' : 'applydebuff' }, base)); push(Math.min(q, dur), Object.assign({ type: b ? 'removebuff' : 'removedebuff' }, base));
+      }
     }
     for (const s of f.self) if (s.use) {
       const u = USES[s.use] || [1390000 + s.use.length, s.use];
+      if (s.t <= dur) (truth.uses[s.use] = truth.uses[s.use] || []).push(s.t);
       push(s.t, Object.assign({ type: 'cast', sourceID: me.id, targetID: me.id, abilityGameID: this.ability(u[0], u[1], 1) }, res({ mana: 3000 })));
     }
     if (c.aura) {
@@ -535,6 +630,28 @@ export const SCENARIOS = {
     },
   },
   worldBuff: { text: 'A buff the sim does not know', make: () => oneFight({ build: 'wrack_ds', auras: [[1304678, 'Might of Stormwind'], [1304594, "Warchief's Blessing"], [11390, 'Arcane Elixir'], [3593, 'Elixir of Fortitude'], [1400001, '<b>Blessing</b> of the Training Dummy']] }) },
+  // ---- for the reviews ----
+  hpPercent: { text: "The boss's health in percent", make: () => oneFight({ build: 'wrack_ds', fight: { hp: 'percent' } }) },
+  hpNone: { text: "No health in the log", make: () => oneFight({ build: 'wrack_ds', fight: { hp: 'none' } }) },
+  hpZero: { text: "Health 0 of 0 in the log", make: () => oneFight({ build: 'wrack_ds', fight: { hp: 'zero' } }) },
+  procWasted: { text: 'Every second Shadow Trance runs out', make: () => oneFight({ build: 'wrack_ds', mistake: 'procWasted' }) },
+  cooldownsHeld: { text: 'Every second cooldown is left out', make: () => oneFight({ build: 'destro_incin_ds', mistake: 'cooldownsHeld' }) },
+  manaDry: { text: 'Out of mana at half time', make: () => oneFight({ build: 'destro_incin_succ', mistake: 'manaDry' }) },
+  tapsHigh: { text: 'Life Tap at full mana', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'tapsHigh' }) },
+  demonGaps: { text: 'The demon stands still twice', make: () => oneFight({ build: 'demo_pact_succ_sb', mistake: 'demonGaps' }) },
+  longWaits: { text: 'A pause before every 8th cast', builds: true, make: (b) => oneFight({ build: b, mistake: 'longWaits' }) },
+  lateStart: { text: 'Nothing in the first 5 seconds', make: () => oneFight({ build: 'demo_pact_fire', mistake: 'lateStart' }) },
+  unlucky: { text: 'Nearly no crits', builds: true, make: (b) => oneFight({ build: b, mistake: 'unlucky' }) },
+  compare: {
+    text: 'The same boss three times, two Warlocks', make() {
+      const rep = new Report({ title: 'Raid night' }), { locks, others } = raidWith(rep, ['Voidella', 'Schattolas']);
+      rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 110, kill: false, bossPct: 35, others, background: 40, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 5, mistake: ['stopped', 'longWaits'] }, { player: locks[1], build: 'wrack_ds', seed: 6 }] });
+      rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 150, others, background: 40, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 7 }, { player: locks[1], build: 'demo_pact_fire', seed: 8, mistake: 'earlyRecasts' }] });
+      rep.fight({ name: 'Another Boss', encounterID: 60002, dur: 130, others, background: 40, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 9, mistake: 'idleHalf' }] });
+      return rep.done();
+    },
+  },
+  shortPull: { text: 'A pull of 12 seconds', make: () => oneFight({ build: 'demo_pact_fire', fight: { dur: 12 } }) },
   filterRefused: { text: 'The API refuses every filter', opt: { refuseFilter: true }, make: () => oneFight({ build: 'destro_incin_ds' }) },
   noWarlock: { text: 'No Warlock in the report', make() { const rep = new Report(); const others = OTHER.map(([n, c]) => rep.player(n, c)); rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 60, others, casters: [], background: 100 }); return rep.done(); } },
   noBoss: { text: 'Trash only', make() { const rep = new Report(), { locks, others } = raidWith(rep); rep.fight({ name: 'Training Trash', trash: true, dur: 40, others, casters: [{ player: locks[0], build: BUILDS[0], seed: 3 }] }); return rep.done(); } },
@@ -689,9 +806,9 @@ export function sampleSet() {
   const who = others.slice(0, 5);
   rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 150, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 5 }, { player: locks[1], build: 'wrack_ds', seed: 9 }] });
   rep.fight({ name: 'Training Trash', trash: true, dur: 25, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 12, combatant: false }] });
-  rep.fight({ name: 'Target Dummy Prime', encounterID: 60002, dur: 120, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 6, mistake: 'stopped' }, { player: locks[1], build: 'wrack_ds', seed: 10, mistake: 'death', healer: who[1] }] });
+  rep.fight({ name: 'Target Dummy Prime', encounterID: 60002, dur: 120, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 6, mistake: ['stopped', 'demonGaps'] }, { player: locks[1], build: 'wrack_ds', seed: 10, mistake: 'death', healer: who[1] }] });
   rep.fight({ name: 'Practice Golem', encounterID: 60003, dur: 100, kill: false, bossPct: 31.5, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 7, mistake: 'idleHalf' }] });
-  rep.fight({ name: 'Practice Golem', encounterID: 60003, dur: 135, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 8, mistake: 'dotDropped' }, { player: locks[1], build: 'wrack_ds', seed: 11, mistake: 'dotResisted' }] });
+  rep.fight({ name: 'Practice Golem', encounterID: 60003, dur: 135, others: who, casters: [{ player: locks[0], build: 'demo_pact_fire', seed: 8, mistake: 'dotDropped' }, { player: locks[1], build: 'wrack_ds', seed: 11, mistake: ['dotResisted', 'procWasted'] }] });
   return rep.done();
 }
 export function writeSample() {

@@ -7,6 +7,10 @@ const CHANNELS = new Set(['drainLife', 'drainSoul', 'drainMana', 'wrack', 'hellf
 const CAST_SEC = { shadowBolt: 2.5, incinerate: 2.5, immolate: 1.5, searingPain: 1.5, soulFire: 4, corruption: 1.5 };
 const CAST_SEC_OTHER = 2.5;
 const LONGEST_CAST = 15;
+const GCD = 1.5;
+const MIN_GCD = 1;
+const PET_GAP = 4; // seconds without anything from the demon
+const MOST_HP = 600; // points of the boss health line
 const PET_KINDS = new Map([[416, 'imp'], [1860, 'voidwalker'], [1863, 'succubus'], [417, 'felhunter'], [17252, 'felguard'],
   [89, 'infernal'], [11859, 'doomguard'], [184600, 'incubus'], [185317, 'incubus']]);
 const PET_ABILITIES = new Map([['Firebolt', 'imp'], ['Lash of Pain', 'succubus'], ['Torment', 'voidwalker'],
@@ -45,6 +49,15 @@ function manaOf(e) {
     if (isObj(r) && num(r.type) === 0 && num(r.amount) !== null && num(r.max) > 0) return { mana: r.amount, max: r.max };
   }
   return null;
+}
+
+// Health of the target after the hit in %. Some logs write it in points, some in % (of 100).
+function healthOf(e) {
+  if (num(e.resourceActor) !== 2) return null; // the attacker's own
+  const hp = num(e.hitPoints);
+  const max = num(e.maxHitPoints);
+  if (hp === null || max === null || max <= 0 || hp < 0 || hp > max) return null;
+  return Math.round((hp / max) * 1000) / 10;
 }
 
 const median = (list) => { const s = [...list].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]; };
@@ -161,12 +174,12 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   const timeOf = (e) => round((e.timestamp - fight.start) / 1000);
 
   // the fight's own lines of one list, in time order (equal times keep the log's order)
-  const slice = (list, types) => {
+  const slice = (list, types, again) => {
     const out = [];
     for (const e of arr(list)) {
-      if (!validEvent(e)) { skipped++; continue; }
+      if (!validEvent(e)) { if (!again) skipped++; continue; }
       if (e.timestamp < fight.start - PRE_SEC * 1000 || e.timestamp > fight.end) continue;
-      if (types && !types.has(e.type)) { skipped++; continue; }
+      if (types && !types.has(e.type)) { if (!again) skipped++; continue; }
       out.push(e);
     }
     return out.sort((a, b) => a.timestamp - b.timestamp);
@@ -230,6 +243,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     return {
       t: timeOf(e), key: pet === null ? ownKey(id, name) ?? other(id) : petKey(id, name), id, name, amount,
       hit: e.type === 'miss' && num(e.hitType) === null ? 'miss' : hitOf(e, amount), tick: e.tick === true, pet, target: targetFor(e),
+      resisted: Math.max(0, num(e.resisted) ?? 0), hp: healthOf(e),
     };
   });
   for (const p of pets) {
@@ -512,6 +526,23 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     return c.end >= 0 || !t || friendly(t.id) || !enemyIds.size || enemyIds.has(t.id);
   });
 
+  // ---- how long nothing was cast although the player could: since the last cast's end or its global cooldown ----
+  const onGcd = finalCasts.filter((c) => !c.offGcd);
+  // haste may make the global cooldown shorter than 1.5 s: instants one after the other show it
+  const steps = [];
+  onGcd.forEach((c, i) => { const s = i && onGcd[i - 1].instant ? c.t - onGcd[i - 1].t : 0; if (s >= MIN_GCD - 0.05 && s <= GCD + 0.1) steps.push(s); });
+  steps.sort((a, b) => a - b);
+  const gcd = steps.length >= 4 ? Math.max(MIN_GCD, Math.min(GCD, steps[Math.floor(steps.length / 4)])) : GCD;
+  for (const c of finalCasts) c.wait = null;
+  onGcd.forEach((c, i) => {
+    if (!i) return;
+    let free = 0;
+    for (let j = i - 1; j >= 0 && j >= i - 3; j--) free = Math.max(free, onGcd[j].end, onGcd[j].t + gcd);
+    const last = onGcd[i - 1].t;
+    if (deaths.some((d) => d.t >= last - 0.05 && d.t <= c.t)) return; // back from the dead
+    c.wait = round(Math.max(0, c.t - free));
+  });
+
   // ---- buffs on the player: the list at the start of the pull (or of the dungeon run) and everything since ----
   const combatant = combatantOf(rep, fight, player, events.combatant);
   const buffMap = new Map();
@@ -602,6 +633,37 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     else if (otherCoe === null && arr(events.debuffIds).some((id) => isCoe(id, ''))) otherCoe = false;
   }
 
+  // ---- health of the main boss ----
+  const bossHp = { known: false, list: [] };
+  {
+    const seen = dmg.filter((d) => d.hp !== null && d.target && place(d.target) === main).map((d) => ({ t: d.t, pct: d.hp }));
+    const spread = seen.some((x) => x.pct !== seen[0].pct);
+    // always the same number (0, or 100 all along) tells nothing
+    if (seen.length && seen.some((x) => x.pct > 0) && (spread || seen.length < 3)) {
+      bossHp.known = true;
+      const every = Math.max(0.5, dur / (MOST_HP - 2));
+      seen.forEach((x, i) => {
+        const l = bossHp.list[bossHp.list.length - 1];
+        if (l && i < seen.length - 1 && x.t - l.t < every) return;
+        if (l && l.t === x.t) l.pct = x.pct; else bossHp.list.push(x);
+      });
+    }
+  }
+
+  // ---- when the demon did something ----
+  const petHits = { first: null, last: null, gaps: [] };
+  {
+    const petTimes = [...damageEvents, ...slice(events.casts, new Set(['cast', 'begincast', 'damage', 'miss']), true)]
+      .filter((e) => petIds.has(sourceOf(e)) && e.timestamp >= fight.start && !petIds.has(targetOf(e))).map(timeOf).sort((a, b) => a - b);
+    if (petTimes.length) {
+      petHits.first = petTimes[0];
+      petHits.last = petTimes[petTimes.length - 1];
+      const gaps = [];
+      [...petTimes, dur].forEach((t, i) => { const from = i ? petTimes[i - 1] : 0; if (t - from > PET_GAP) gaps.push({ from: round(from), to: round(t) }); });
+      petHits.gaps = gaps.sort((a, b) => b.to - b.from - (a.to - a.from)).slice(0, 40).sort((a, b) => a.from - b.from);
+    }
+  }
+
   // ---- potions, runes, trinkets: instant casts that are none of the Warlock's spells ----
   const used = finalCasts.filter((c) => c.key === null && c.instant && c.id > 0).map((c) => ({ id: c.id, name: c.name, t: c.t }));
   const weapon = combatant ? combatant.weapon : { temporaryEnchant: null, permanentEnchant: null };
@@ -643,7 +705,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     game: rep.game, code: rep.code, uid: fight.uid, name: fight.name, encounterID: fight.encounterID, kill: fight.kill,
     dur, start: fight.start, size: fight.size, bossPct: fight.bossPct,
     player: { id: player.id, name: str(player.name), server: str(player.server) },
-    pets, bosses: bosses.list, warlocks, otherCoe, noCasts, debuffsRebuilt, skipped, casts: finalCasts, dmg, debuffs, buffs, mana, deaths,
+    pets, bosses: bosses.list, warlocks, otherCoe, noCasts, debuffsRebuilt, skipped, casts: finalCasts, dmg, debuffs, buffs, mana, deaths, bossHp, petHits, gcd: round(gcd),
     combatant: combatant ? combatant.info : null, auras, bossDebuffs, used, weapon, totals, dps: totals.damage / dur, warnings,
   };
 }

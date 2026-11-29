@@ -47,7 +47,14 @@ async function modules() {
   if (!M) {
     const [api, links, report, spells, character, simclient, evaluate, buffs] = await Promise.all(['api.js', 'links.js', 'report.js', 'spells.js', 'character.js', 'simclient.js', 'evaluate.js', 'buffs.js'].map(js));
     simclient.setWorkerFactory(() => new FakeWorker());
-    M = { api, links, report, spells, character, simclient, evaluate, buffs };
+    const N = { api, links, report, spells, character, simclient, evaluate, buffs };
+    // the review's parts, while they are not there yet their checks are skipped
+    const maybe = async (f) => (fs.existsSync(path.join(ROOT, 'js', f)) ? js(f) : null);
+    N.analyze = await maybe('analyze.js'); N.compare = await maybe('compare.js');
+    N.review = typeof simclient.review === 'function' ? simclient.review : null;
+    N.whatIf = typeof simclient.whatIf === 'function' ? simclient.whatIf : null;
+    N.part = (name) => [N.analyze, N.compare].map((x) => x && x[name]).find((f) => typeof f === 'function') || null;
+    M = N;
   }
   return M;
 }
@@ -84,6 +91,8 @@ async function judge(o, noSim) {
       x.sim = null;
       if (!noSim && m.character.simSupported(x.record) && x.character && x.character.buildKey) x.sim = await m.simclient.simulate({ record: x.record, character: x.character });
       x.ev = m.evaluate.evaluate(x.record, x.sim, m.spells.SPELLS);
+      x.review = x.sim && m.review ? await m.review({ record: x.record, character: x.character }) : null;
+      if (m.part('analyze')) { const before = JSON.stringify(x.record); x.A = m.part('analyze')({ record: x.record, sim: x.sim, review: x.review, ev: x.ev }, m.spells.SPELLS); x.pure = JSON.stringify(x.record) === before; }
     }
     p.raid = m.evaluate.evaluateRaid(p.list.map((x) => ({ record: x.record, sim: x.sim, ev: x.ev })), m.spells.SPELLS);
   }
@@ -112,12 +121,106 @@ function always(o, t) {
     t.ok(Math.abs(stopped - T.stopped) <= T.deaths.length, at + ' stopped casts: ' + stopped + ', really ' + T.stopped);
     t.ok(r.deaths.length === T.deaths.length, at + ' deaths: ' + r.deaths.length + ', really ' + T.deaths.length);
     for (const d of r.debuffs) for (const iv of d.intervals) t.ok(iv.end >= iv.start && iv.end <= r.dur + 0.01, at + ' debuff interval of ' + d.key + ' ' + JSON.stringify(iv));
+    logReview(r, T, t, at);
+    if (x.review) reviewAlways(x, t, at);
+    if (x.A) analysisAlways(x, t, at);
     for (const s of x.ev.facts) t.ok(typeof s.you === 'string' || typeof s.you === 'number', at + ' fact ' + s.id + ' has no value');
     const sum = x.ev.costs.reduce((a, c) => a + c.dps, 0);
     if (x.sim && x.sim.dps > x.ev.dps) t.ok(sum <= x.sim.dps - x.ev.dps + 0.5, at + ' costs ' + sum.toFixed(1) + ' are more than the gap ' + (x.sim.dps - x.ev.dps).toFixed(1));
     t.ok(x.ev.costs.every((c, i, a) => !i || a[i - 1].dps >= c.dps), at + ' costs not sorted');
   }
 }
+// every text of a value: none may show the inside of the program
+function badTexts(v, bad, where = '', depth = 0) {
+  if (depth > 8) return;
+  if (typeof v === 'string') { if (/\bundefined\b|\bNaN\b|\[object|\bInfinity\b|\bnull\b/.test(v)) bad.push(where + ': ' + v.slice(0, 80)); }
+  else if (Array.isArray(v)) v.forEach((x, i) => badTexts(x, bad, where + '[' + i + ']', depth + 1));
+  else if (v && typeof v === 'object') for (const k of Object.keys(v)) badTexts(v[k], bad, where + '.' + k, depth + 1);
+}
+const part01 = (v) => v === null || v === undefined || (v >= -0.001 && v <= 100.001);
+
+// the sim's side of a review
+function reviewAlways(x, t, at) {
+  const R = x.review, d = x.sim.dur || x.record.dur, c = R.curve, bad = [];
+  noBadNumbers(R, 'review', bad); t.ok(!bad.length, at + ' review, not a number: ' + bad.slice(0, 3).join(', '));
+  t.ok(R.step === 1 && c && c.mean.length >= d - 1 && c.mean.length <= d + 2 && c.lo.length === c.mean.length && c.hi.length === c.mean.length, at + ' curve of ' + (c && c.mean.length) + ' seconds for ' + d);
+  t.ok(c.mean.every((v, i, a) => !i || v >= a[i - 1] - 1e-6), at + ' the curve falls');
+  t.ok(c.mean.every((v, i) => c.lo[i] <= c.hi[i] + 1e-6), at + ' band upside down');
+  t.near(c.mean[c.mean.length - 1] / (x.sim.dps * d), 1, 0.04, at + ' the curve ends at the average');
+  t.ok(R.mana && R.mana.mean.length === c.mean.length && R.mana.mean.every((v) => v >= -1), at + ' mana of the sim');
+  for (const [k, v] of Object.entries(R.rates || {})) for (const f of ['critPct', 'missPct']) t.ok(part01(v[f]), at + ' ' + k + ' ' + f + ' ' + v[f]);
+  const r = R.replay;
+  t.ok(r && typeof r.ok === 'boolean' && (r.ok || (typeof r.reason === 'string' && r.reason.length > 8)), at + ' replay without an answer or a reason: ' + JSON.stringify(r && { ok: r.ok, reason: r.reason }));
+  if (r && r.ok) t.ok(r.dps > 0 && r.sd >= 0 && Array.isArray(r.sorted) && r.sorted.every((v, i, a) => !i || v >= a[i - 1]), at + ' replay ' + r.dps);
+}
+
+// what has to hold for every analysis, in every scenario
+function analysisAlways(x, t, at) {
+  const A = x.A, r = x.record, T = x.truth, bad = [], txt = [];
+  t.ok(x.pure, at + ' analyze() changed the record');
+  noBadNumbers(A, 'A', bad); t.ok(!bad.length, at + ' analysis, not a number: ' + bad.slice(0, 3).join(', '));
+  badTexts(A, txt); t.ok(!txt.length, at + ' analysis, text ' + txt.slice(0, 2).join(' | '));
+  const list = (v) => (Array.isArray(v) ? v : []);
+  t.ok(list(A.scores).every((y) => y.id && y.title && typeof y.text === 'string' && y.text.length > 5 && (y.score === null || (y.score >= 0 && y.score <= 100))), at + ' scores ' + JSON.stringify(A.scores).slice(0, 160));
+  t.ok(Array.isArray(A.focus) && A.focus.length <= 5 && A.focus.every((y, i, l) => y.id && y.title && typeof y.detail === 'string' && (y.dps === null || y.dps === undefined || (y.dps >= 0 && (!i || l[i - 1].dps == null || l[i - 1].dps >= y.dps - 1e-9)))), at + ' focus ' + JSON.stringify(A.focus).slice(0, 200));
+  t.ok(list(A.focus).every((y) => list(y.times).every((q) => q >= -3.01 && q <= r.dur + 0.01)), at + ' focus times');
+  t.ok(!list(A.focus).some((y) => /luck|crit/i.test(y.id) || /unlucky|bad luck/i.test(y.title)), at + ' luck is called a mistake: ' + list(A.focus).map((y) => y.id).join());
+  t.ok(Array.isArray(A.good) && A.good.length <= 4, at + ' good');
+  if (!x.sim) { t.ok(!A.split && !A.luck, at + ' split or luck without a sim'); t.ok(!A.curve || !list(A.curve.sim).length, at + ' a sim curve without a sim'); }
+  for (const k of ['split', 'curve', 'phases', 'opener', 'gaps', 'waits', 'stopped', 'dots', 'cooldowns', 'procs', 'mana', 'luck', 'demon']) if (A[k] === null) t.ok(A.why && typeof A.why[k] === 'string' && A.why[k].length > 10, at + ' ' + k + ' is missing without a reason');
+  if (A.split) { const S = A.split; if (S.replay != null) { t.near(S.luck, S.you - S.replay, 0.2, at + ' luck'); t.near(S.play, S.sim - S.replay, 0.2, at + ' play'); } t.near(S.you, r.dps, 0.6, at + ' your dps in the split'); }
+  if (A.curve && list(A.curve.you).length) {
+    const y = A.curve.you; t.ok(y.every((v, i) => !i || v >= y[i - 1] - 1e-6), at + ' your curve falls');
+    t.near(y[y.length - 1], r.totals.damage, 0.02 * r.totals.damage + 1, at + ' end of your curve');
+    t.ok(list(A.curve.worst).every((w) => w.to > w.from && w.to <= r.dur + 1.01), at + ' worst windows');
+  }
+  t.ok(list(A.phases).every((p) => p.to >= p.from - 1e-9 && p.to <= r.dur + 0.01), at + ' phases');
+  t.ok(list(A.gaps).length <= 12 && list(A.gaps).every((g) => g.to >= g.from && g.seconds >= 0 && g.to <= r.dur + 0.01), at + ' gaps');
+  t.ok(list(A.dots).every((d) => [d.uptime, d.simUptime].every((u) => u == null || (u >= 0 && u <= 1.0001)) && list(d.applications).length <= 60), at + ' dots');
+  t.ok(list(A.procs).every((p) => p.gained >= 0 && (p.used == null || p.used + (p.wasted || 0) <= p.gained + 0.01)), at + ' procs ' + JSON.stringify(A.procs));
+  t.ok(list(A.cooldowns).every((c) => c.uses >= 0 && (c.possible == null || c.possible >= c.uses)), at + ' cooldowns ' + JSON.stringify(list(A.cooldowns).filter((c) => c.possible < c.uses)).slice(0, 200));
+  if (r.noCasts) t.ok(!A.waits && !list(A.gaps).length && !list(A.stopped).length, at + ' judged by casts that are not in the log');
+  if (!r.mana.length) t.ok(!A.mana, at + ' mana out of nothing');
+  if (T && T.hp && (T.hp.mode === 'none' || T.hp.mode === 'zero')) t.ok(JSON.stringify(A.phases || '').length > 0, at + ' phases');
+  const text = M.part('reviewText');
+  if (text) { const s = text(A, x.ev, r), b = []; badTexts(s, b); t.ok(typeof s === 'string' && s.length > 20 && s.length < 1500 && !/^\s*\|/m.test(s), at + ' review text: ' + (s && s.length)); t.ok(!b.length, at + ' ' + b[0]); }
+}
+
+// what the reviews need from the log
+function logReview(r, T, t, at) {
+  t.ok(r.dmg.every((d) => typeof d.resisted === 'number' && d.resisted >= 0 && (d.hp === null || (d.hp >= 0 && d.hp <= 100))), at + ' resisted or health of a hit');
+  if (T.hp) {
+    t.near(r.dmg.reduce((a, d) => a + d.resisted, 0), T.resisted, 0.5, at + ' resisted');
+    const known = T.hp.mode === 'points' || T.hp.mode === 'percent';
+    t.ok(r.bossHp.known === known && (r.bossHp.list.length > 0) === known, at + ' boss health known: ' + r.bossHp.known);
+    const off = r.bossHp.list.filter((x) => Math.abs(x.pct - T.hpAt(x.t)) > (T.hp.mode === 'percent' ? 0.6 : 0.2));
+    t.ok(!off.length, at + ' boss health: ' + JSON.stringify(off[0]) + ', really ' + (off[0] && T.hpAt(off[0].t)));
+    t.ok(r.bossHp.list.length <= 600 && r.bossHp.list.every((x, i, l) => !i || x.t > l[i - 1].t), at + ' boss health line');
+  } else t.ok(!r.bossHp.known && !r.bossHp.list.length, at + ' boss health out of nothing');
+  // the demon
+  const times = (T.petTimes || []).slice().sort((a, b) => a - b), G = r.petHits, rest = [...times, T.dur].map((x, i) => [i ? times[i - 1] : 0, x]).filter(([a, b]) => b - a > 4.0005);
+  if (times.length) {
+    t.near(G.first, times[0], 0.002, at + ' first hit of the demon'); t.near(G.last, times[times.length - 1], 0.002, at + ' last hit of the demon');
+    t.ok(G.gaps.length === rest.length && G.gaps.every((g, i) => Math.abs(g.from - rest[i][0]) < 0.002 && Math.abs(g.to - rest[i][1]) < 0.002), at + ' demon gaps ' + JSON.stringify(G.gaps) + ', really ' + JSON.stringify(rest));
+  } else t.ok(G.first === null && G.last === null && !G.gaps.length, at + ' a demon out of nothing');
+  // waits
+  t.ok(r.casts.every((c) => c.wait === null || (c.wait >= 0 && c.wait <= r.dur)), at + ' waits');
+  if (T.waits && !r.noCasts) {
+    const mine = r.casts.filter((c) => !c.offGcd && c.t >= 0), real = new Map(T.waits.map((w) => [w.key + '@' + w.t.toFixed(2), w]));
+    let off = 0, n = 0, sum = 0, really = 0, worst = '';
+    for (const c of mine) {
+      const w = real.get(c.key + '@' + c.t.toFixed(2)); if (!w) continue;
+      n++; if ((w.wait === null) !== (c.wait === null)) { off++; worst = worst || c.key + '@' + c.t + ': ' + c.wait + ', really ' + w.wait; continue; }
+      if (w.wait === null) continue;
+      sum += c.wait; really += w.wait;
+      if (Math.abs(c.wait - w.wait) > 0.08) { off++; worst = worst || c.key + '@' + c.t + ': ' + c.wait + ', really ' + w.wait; }
+    }
+    t.ok(n >= 0.85 * mine.length, at + ' casts found again: ' + n + ' of ' + mine.length);
+    t.ok(off <= Math.max(1, 0.03 * n), at + ' ' + off + ' of ' + n + ' waits are wrong: ' + worst);
+    t.near(sum, really, 1 + 0.03 * T.dur, at + ' waits together');
+  }
+}
+
 const sorted = (o) => Object.entries(o || {}).filter(([, n]) => n > 0).sort((a, b) => (a[0] < b[0] ? -1 : 1));
 const buildTalents = (key) => loadWL().BUILDS.find((b) => b.key === key).talents;
 const one = (o) => o.players[0].list[0];
@@ -135,6 +238,74 @@ async function buffsOf(x, t, mode) {
   return b;
 }
 async function withMode(x, buffMode) { const m = await modules(); return m.simclient.simulate({ record: x.record, character: Object.assign({}, x.character, { buffMode }) }); }
+
+// the analysis next to what the mock really did; skipped while js/analyze.js is not there
+const row = (l, key) => (Array.isArray(l) ? l.find((y) => y.key === key) : null);
+const focusIds = (x) => (x.A ? x.A.focus.map((y) => y.id + ' ' + y.dps).join(', ') : '');
+const score = (x, id) => (x.A.scores.find((y) => y.id === id) || {}).score;
+const reviewExpect = {
+  perfect(o, t) {
+    const x = one(o), A = x.A, sum = A.focus.reduce((a, y) => a + (y.dps || 0), 0);
+    t.ok(sum <= 0.06 * x.sim.dps, 'perfect play is told to work on ' + sum.toFixed(1) + ' DPS: ' + focusIds(x));
+    for (const id of ['activity', 'dots']) t.ok(score(x, id) === null || score(x, id) === undefined || score(x, id) >= 85, 'perfect play scores ' + id + ' ' + score(x, id));
+    if (A.split && A.split.replay != null) t.ok(Math.abs(A.split.play) < 0.05 * x.sim.dps, 'perfect play split ' + JSON.stringify(A.split));
+    if (x.review) t.ok(x.review.replay.ok, 'replay of a sim fight: ' + x.review.replay.reason);
+    if (x.review) t.say('replay ' + Number(x.review.replay.dps).toFixed(0) + ', skipped ' + x.review.replay.skipped + ', focus ' + (focusIds(x) || 'none'));
+    if (x.review && x.review.replay.ok) t.near(x.review.replay.dps / x.sim.dps, 1, 0.06, 'replay of a sim fight');
+  },
+  beginFirst(o, t) { reviewExpect.perfect(o, t); },
+  idleHalf(o, t) { const x = one(o); t.ok(x.A.focus.some((y) => /idle|gap|wait|activ|cast/i.test(y.id)), 'focus ' + focusIds(x)); t.ok(x.A.gaps.some((g) => g.seconds > 60), 'gaps ' + JSON.stringify(x.A.gaps)); },
+  stopped(o, t) { const x = one(o); t.ok(Math.abs(x.A.stopped.length - Math.min(40, x.truth.stopped)) <= 1, 'stopped ' + x.A.stopped.length + ', really ' + x.truth.stopped); },
+  earlyRecasts(o, t) { const x = one(o), d = row(x.A.dots, 'corruption'); t.ok(d, 'no Corruption'); if (d) t.ok(Math.abs(d.lostTicks - x.truth.earlyTicks) <= 4, 'ticks lost ' + d.lostTicks + ', really ' + x.truth.earlyTicks); },
+  death(o, t) { const x = one(o); t.ok(!x.A.gaps.some((g) => !g.dead && g.from < 85 && g.to > 95), 'the time dead is a gap: ' + JSON.stringify(x.A.gaps)); t.ok(x.A.waits.total < 40, 'waits ' + JSON.stringify(x.A.waits)); },
+  dotResisted(o, t) { const d = row(one(o).A.dots, 'corruption'); t.ok(d && d.resists >= 1, 'resists ' + JSON.stringify(d && d.resists)); },
+  procWasted(o, t) { const x = one(o), p = row(x.A.procs, 'shadowTrance'), T = x.truth.procs.shadowTrance; t.ok(p && p.gained === T.gained && Math.abs(p.used - T.used) <= 1 && Math.abs(p.wasted - (T.gained - T.used)) <= 1, 'Shadow Trance ' + JSON.stringify(p) + ', really ' + JSON.stringify(T)); },
+  cooldownsHeld(o, t) { const x = one(o); for (const k of ['conflagrate', 'shadowburn']) { const c = row(x.A.cooldowns, k); t.ok(c && c.uses === x.truth.uses[k].length && c.possible > c.uses, k + ' ' + JSON.stringify(c) + ', really ' + x.truth.uses[k].length); } t.ok(score(x, 'cooldowns') == null || score(x, 'cooldowns') < 85, 'score for cooldowns ' + score(x, 'cooldowns')); t.say('focus ' + focusIds(x)); },
+  manaDry(o, t) { const x = one(o), m = x.A.mana; t.ok(m && m.low <= 3, 'lowest mana ' + (m && m.low)); t.ok(x.A.gaps.some((g) => g.seconds > 9), 'gaps ' + JSON.stringify(x.A.gaps)); t.say('focus ' + focusIds(x) + '; dry ' + JSON.stringify(m && m.dry)); },
+  tapsHigh(o, t) { const x = one(o), m = x.A.mana; t.ok(m && m.taps.filter((y) => y.over).length >= x.truth.extra.tapsHigh, 'taps ' + JSON.stringify(m && m.taps).slice(0, 200)); },
+  demonGaps(o, t) { const x = one(o), d = x.A.demon, g = d && (Array.isArray(d.gaps) ? d.gaps.length : d.gaps); t.ok(g === 2, 'gaps of the demon ' + JSON.stringify(d).slice(0, 200)); t.say('focus ' + focusIds(x) + '; demon score ' + score(x, 'demon')); },
+  longWaits(o, t) { const x = one(o), w = x.A.waits, real = x.truth.waits.filter((y) => y.wait !== null); t.near(w.total, real.reduce((a, y) => a + y.wait, 0), 3, 'waits together'); t.ok(Math.abs(w.over - real.filter((y) => y.wait > 0.3).length) <= 3, 'waits over 0.3 s: ' + w.over + ', really ' + real.filter((y) => y.wait > 0.3).length); t.say('focus ' + focusIds(x)); },
+  lateStart(o, t) { const x = one(o); t.ok(x.A.opener.you.every((y) => y.t >= 5), 'opener ' + JSON.stringify(x.A.opener.you.slice(0, 2))); t.ok(!x.sim || x.A.focus.length, 'nothing to work on'); t.say('focus ' + focusIds(x)); },
+  unlucky(o, t) { const x = one(o); if (x.A.luck && x.truth.extra.critsTaken > 10) t.ok(x.A.luck.crits.got < x.A.luck.crits.expected, 'crits ' + JSON.stringify(x.A.luck.crits)); if (x.A.split && x.A.split.replay != null) t.ok(Math.abs(x.A.split.play) < 0.06 * x.sim.dps, 'bad luck counts as play: ' + JSON.stringify(x.A.split)); t.ok(x.A.focus.reduce((a, y) => a + (y.dps || 0), 0) <= 0.06 * x.sim.dps, 'bad luck to work on: ' + focusIds(x)); },
+  hpNone(o, t) { t.ok(/time|unknown|not/i.test(JSON.stringify([one(o).A.phases, one(o).A.notes])), 'nothing said about the missing health'); },
+  async compare(o, t) {
+    const m = await modules(), cmp = m.part('compare'), all = o.players.flatMap((p) => p.list);
+    if (!cmp) return;
+    for (const a of all) for (const b of all) {
+      const C = cmp(a, b), bad = [], txt = []; noBadNumbers(C, 'C', bad); badTexts(C, txt);
+      t.ok(!bad.length && !txt.length, 'compare: ' + bad.concat(txt).slice(0, 2).join(' | '));
+      t.ok(Array.isArray(C.rows) && C.rows.length >= 3 && C.rows.every((q) => q.id && q.label), 'rows ' + JSON.stringify(C.rows).slice(0, 120));
+      t.ok(Array.isArray(C.dots) && Array.isArray(C.spells), 'compare: dots, spells');
+      const D = cmp(b, a);
+      t.ok(C.rows.every((q) => { const z = D.rows.find((y) => y.id === q.id); return !z || (String(z.a) === String(q.b) && String(z.b) === String(q.a)); }), 'compare the other way round');
+      const text = JSON.stringify([C.text, C.caveats]) || '';
+      if (Math.abs(a.record.dur - b.record.dur) > 15) t.ok(/long|length|short|second/i.test(text), 'nothing said about the length: ' + text.slice(0, 200));
+      if (a.character.buildKey !== b.character.buildKey) t.ok(/build|talent/i.test(text), 'nothing said about the build: ' + text.slice(0, 200));
+    }
+  },
+};
+// tools of the raid view and the what-if list
+async function raidAlways(o, t) {
+  const m = await modules(), f = m.part('raidReview');
+  for (const p of o.players) {
+    if (!f || !p.list.every((x) => x.A)) continue;
+    const R = f(p.list.map((x) => ({ record: x.record, sim: x.sim, ev: x.ev, A: x.A }))), bad = [], txt = [];
+    noBadNumbers(R, 'raidReview', bad); badTexts(R, txt);
+    t.ok(!bad.length && !txt.length, 'raid review: ' + bad.concat(txt).slice(0, 2).join(' | '));
+    t.ok(R.matrix && R.matrix.cols.length === p.list.length && R.matrix.cells.length === R.matrix.rows.length && R.matrix.cells.every((c) => c.length === R.matrix.cols.length && c.every((v) => v === null || v >= 0)), 'matrix ' + JSON.stringify(R.matrix).slice(0, 160));
+    t.ok(Array.isArray(R.focus), 'raid focus');
+  }
+}
+async function whatIfCheck(x, t) {
+  const m = await modules(); if (!m.whatIf || !x.sim) return;
+  const W = await m.whatIf({ record: x.record, character: x.character }), bad = []; noBadNumbers(W, 'whatIf', bad);
+  t.ok(!bad.length, 'what if: ' + bad.slice(0, 3).join(', '));
+  t.ok(W.rows.length > 4 && W.rows.every((q) => q.id && q.title && ['buffs', 'stats', 'builds', 'race'].includes(q.group) && q.err >= 0), 'what if rows ' + JSON.stringify(W.rows.slice(0, 2)));
+  t.near(W.base / x.sim.dps, 1, 0.05, 'what if: base');
+  const st = W.rows.filter((q) => q.group === 'stats'); t.ok(st.length >= 4 && st.every((q) => q.delta > -2 * q.err - 1), 'stats ' + JSON.stringify(st.map((q) => [q.id, q.delta, q.err])));
+  t.say('what if: ' + W.rows.map((q) => q.id + ' ' + q.delta.toFixed(0)).join(', ').slice(0, 300));
+  return W;
+}
 
 const expect = {
   perfect(o, t, build) {
@@ -309,6 +480,28 @@ const expect = {
     t.ok(!b.unknown.includes('Demon Armor'), 'your own Demon Armor is listed as unknown');
     t.say('unknown: ' + b.unknown.join(', '));
   },
+  // ---- for the reviews ----
+  hpPercent(o, t) { const x = one(o); t.ok(x.record.bossHp.list.length > 30, x.record.bossHp.list.length + ' points of boss health'); },
+  hpNone(o, t) { t.ok(one(o).record.dmg.every((d) => d.hp === null), 'health out of nothing'); },
+  hpZero(o, t) { t.ok(one(o).record.dmg.every((d) => d.hp === null), 'health out of 0 of 0'); },
+  procWasted(o, t) {
+    const x = one(o), T = x.truth, b = x.record.buffs.find((y) => y.key === 'shadowTrance');
+    t.ok(T.procs.shadowTrance && T.procs.shadowTrance.gained - T.procs.shadowTrance.used >= 2, 'the mock wastes ' + JSON.stringify(T.procs));
+    t.ok(b && b.intervals.length === T.procs.shadowTrance.gained, 'Shadow Trance: ' + (b && b.intervals.length) + ', really ' + JSON.stringify(T.procs.shadowTrance));
+    t.say(JSON.stringify(T.procs.shadowTrance));
+  },
+  cooldownsHeld(o, t) { const x = one(o); t.ok(x.truth.extra.cooldownsLeft >= 5, 'the mock left out ' + x.truth.extra.cooldownsLeft); for (const k of ['conflagrate', 'shadowburn']) t.ok(x.record.casts.filter((c) => c.key === k).length === x.truth.uses[k].length, 'uses of ' + k); t.say(costs(x)); },
+  manaDry(o, t) { const x = one(o); t.near(Math.min(...x.record.mana.map((m) => m.mana)), x.truth.lowMana, 0.5, 'lowest mana'); t.ok(x.record.casts.some((c) => c.wait > 8), 'no long wait'); t.say(costs(x)); },
+  tapsHigh(o, t) { const x = one(o); t.ok(x.record.casts.filter((c) => c.key === 'lifeTap' && c.mana >= 0.97 * x.record.mana[0].max).length >= x.truth.extra.tapsHigh, 'taps at full mana'); },
+  demonGaps(o, t) { const g = one(o).record.petHits.gaps; t.ok(g.length === 2 && g[0].to - g[0].from > 14 && g[1].to - g[1].from > 9, JSON.stringify(g)); },
+  longWaits(o, t) {
+    const x = one(o), long = x.record.casts.filter((c) => c.wait > 0.75).length, n = x.truth.extra.waitsAdded;
+    t.ok(long >= 0.7 * n && long <= n + 3, long + ' long waits, really ' + n); t.say(long + ' of ' + n + '; ' + costs(x));
+  },
+  lateStart(o, t) { const x = one(o); t.ok(x.record.casts[0].t >= 5 && x.record.casts[0].wait === null, 'first cast ' + x.record.casts[0].t); t.ok(x.record.petHits.first >= 5 && x.record.petHits.gaps[0] && x.record.petHits.gaps[0].from === 0, 'demon ' + JSON.stringify(x.record.petHits)); },
+  unlucky(o, t) { const x = one(o); t.ok(x.truth.extra.critsTaken > 10 || x.truth.build === 'wrack_ds', 'the mock took ' + x.truth.extra.critsTaken + ' crits'); t.say(x.ev.dps.toFixed(0) + ' / ' + x.sim.dps.toFixed(0) + '; ' + costs(x)); },
+  compare(o, t) { t.ok(o.players.length === 2 && o.players.map((p) => p.list.length).sort().join() === '2,3', o.players.map((p) => p.w.name + ' ' + p.list.length).join()); },
+  shortPull(o, t) { const x = one(o); t.ok(!x.sim || x.ev, 'evaluation'); },
   async filterRefused(o, t) { const x = one(o); t.ok(x.record.bossDebuffs, 'no bossDebuffs'); t.ok(x.ev.judged, 'not judged'); t.ok(o.f.calls.some((c) => c.variables.filterExpression), 'no filter was tried'); t.say('bossDebuffs known: ' + x.record.bossDebuffs.known); t.near(x.ev.dps / x.sim.dps, 1, 0.15, 'next to the sim'); },
   noWarlock(o, t) { t.ok(!o.rep.warlocks.length && !o.players.length, 'found a Warlock'); t.ok(o.rep.fights.length === 1, 'fights'); },
   noBoss(o, t) { t.ok(!o.players.length, 'trash taken for a boss'); },
@@ -371,6 +564,13 @@ async function runScenario(name) {
       await judge(o, k === 'huge');
       always(o, t);
       if (expect[k]) await expect[k](o, t, b);
+      const m = await modules();
+      if (m.part('analyze')) { if (reviewExpect[k]) await reviewExpect[k](o, t, b); await raidAlways(o, t); }
+      if (m.whatIf && (name === 'raidBuffed:' + BUILDS[0] || k === 'shortPull' || name === 'unbuffed:wrack_ds')) {
+        const x = one(o), W = await whatIfCheck(x, t);
+        if (W && k === 'unbuffed') t.ok(W.rows.some((q) => q.group === 'buffs' && q.delta > 10), 'a fight without buffs gains nothing from them');
+      }
+      if (k === 'huge') t.ok(o.f.calls.length < 200, o.f.calls.length + ' requests');
     }
   } catch (e) { return t.end(e); }
   return t.end();
@@ -450,6 +650,8 @@ if (!isMainThread) {
     console.log((r.code ? 'FAIL ' : 'ok   ') + r.name.padEnd(28) + ' '.repeat(13) + String(r.ms).padStart(6) + ' ms  ' + (lines[lines.length - 1] || '').slice(0, 160));
     if (r.code) { bad++; lines.filter((l) => /fail|error|not ok/i.test(l)).slice(0, 12).forEach((l) => console.log('       ' + l.slice(0, 220))); }
   }
+  const absent = [['js/analyze.js'], ['js/compare.js'], ['js/simclient.js', 'function review('], ['js/simclient.js', 'function whatIf(']].filter(([f, w]) => !fs.existsSync(path.join(ROOT, f)) || (w && !fs.readFileSync(path.join(ROOT, f), 'utf8').includes(w)));
+  if (absent.length) console.log('skipped, not there yet: ' + absent.map((x) => x.join(' ').replace(/\($/, '()')).join(', '));
   console.log((bad ? bad + ' FAILED' : 'all fine') + ', ' + total + ' end-to-end checks in ' + jobs.length + ' runs, ' + files.length + ' check files, ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s');
   process.exit(bad ? 1 : 0);
 }

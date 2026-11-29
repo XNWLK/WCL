@@ -114,7 +114,8 @@ async function levelOf(deps, record) {
 //  +1  for each demon of the picked fights, unless the damage list holds demons already
 //  +1  the raid's debuffs: only Forever, level 60, a boss fight, own damage and a known list of buffs (else the sim cannot use them)
 //  +1  own debuffs by name, only when DoTs ticked and the first list had none
-// A list longer than 10,000 lines takes one request per 10,000. Only the casts carry resources.
+// A list longer than 10,000 lines takes one request per 10,000. Casts carry resources (mana); damage too on Forever reports (the boss's health), which
+// makes that list two to three times as big and needs no more requests.
 // onProgress({done, total, label, events}) while loading. Returns one Record per fight the player was in.
 export async function loadRecords(api, rep, fights, playerId, onProgress, deps = spellData) {
   const picked = once(arr(fights).filter((f) => !f.players.length || f.players.includes(playerId))).sort((a, b) => a.start - b.start);
@@ -149,10 +150,14 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
     tell(label);
     return list;
   };
+  const isPet = (id) => id !== null && rep.actors.has(id) && rep.actors.get(id).petOwner === playerId;
+  const health = rep.game === 'forever' ? { includeResources: true } : {};
   const from = (list, id) => list.filter((e) => !validEvent(e) || sourceOf(e) === id);
 
   const steps = {
-    casts: async () => from(await load('Casts', { dataType: 'Casts', sourceID: playerId, includeResources: true }), playerId),
+    // casts of the own demons stay in, if the API sends any
+    casts: async () => (await load('Casts', { dataType: 'Casts', sourceID: playerId, includeResources: true }))
+      .filter((e) => !validEvent(e) || sourceOf(e) === playerId || isPet(sourceOf(e))),
     damage: loadDamage,
     // other players' lines (if the API sends any) stay in: buildRecord keeps the own ones and looks for another Curse of the Elements
     debuffs: () => load('Debuffs', { dataType: 'Debuffs', hostilityType: 'Enemies', sourceID: playerId }),
@@ -163,7 +168,7 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   };
 
   async function loadDamage() {
-    const own = await load('Damage', { dataType: 'DamageDone', sourceID: playerId });
+    const own = await load('Damage', { dataType: 'DamageDone', sourceID: playerId, ...health });
     const pets = new Set();
     for (const a of rep.actors.values()) if (a.petOwner === playerId && a.id !== playerId) pets.add(a.id);
     const inFights = new Set();
@@ -174,7 +179,7 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
     if (own.some((e) => validEvent(e) && pets.has(sourceOf(e)))) return mine;
     total += here.length;
     for (const id of here) {
-      const list = await load('Demon damage', { dataType: 'DamageDone', sourceID: id });
+      const list = await load('Demon damage', { dataType: 'DamageDone', sourceID: id, ...health });
       for (const e of list) if (!validEvent(e) || sourceOf(e) === id) mine.push(e);
     }
     return mine;

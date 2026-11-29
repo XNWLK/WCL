@@ -259,11 +259,12 @@ function answerEvents(set, args, opt, st) {
   }
   return { data: data.map((e) => out(e, args)), nextPageTimestamp: next };
 }
+const RESOURCES = ['classResources', 'resourceActor', 'hitPoints', 'maxHitPoints', 'spellPower', 'attackPower', 'armor', 'x', 'y', 'facing', 'mapID', 'itemLevel'];
 function out(e, args) {
   if (!e || typeof e !== 'object') return e;
   const o = Object.assign({}, e);
   delete o.odd;
-  if (!args.includeResources) for (const k of ['classResources', 'resourceActor', 'hitPoints', 'maxHitPoints', 'spellPower', 'attackPower', 'armor', 'x', 'y', 'facing', 'mapID', 'itemLevel']) delete o[k];
+  if (!args.includeResources) for (const k of RESOURCES) delete o[k];
   else if (Array.isArray(o.classResources)) o.classResources = o.classResources.map((r) => Object.assign({}, r));
   return o;
 }
@@ -389,7 +390,7 @@ export function makeAnswer(sets, opt = {}) {
     }
     const res = { data };
     if (st.errors.length) res.errors = st.errors;
-    return reply(200, JSON.stringify(res));
+    info.bytes = JSON.stringify(res).length; return reply(200, JSON.stringify(res));
   };
   fetchFn.calls = calls;
   fetchFn.problems = problems;
@@ -406,13 +407,12 @@ export function packEvents(events) {
     let ti = types.indexOf(e.type); if (ti < 0) ti = types.push(e.type) - 1;
     row.push(ti);
     for (const c of COLS.slice(1)) row.push(e[c] === undefined ? null : e[c] === true ? 1 : e[c]);
-    const mana = e.classResources && e.classResources[0];
-    row.push(mana ? mana.amount : null);
-    if (mana) row.push(mana.max);
+    const target = e.resourceActor === 2, mana = !target && e.classResources && e.classResources[0];
+    row.push(mana ? mana.amount : null, mana ? mana.max : null, target && e.maxHitPoints > 0 ? Math.round(1000 * e.hitPoints / e.maxHitPoints) : null);   // the target's health: 0 to 1000
     while (row.length && row[row.length - 1] === null) row.pop();
     rows.push(row);
     const rest = {};
-    for (const k of Object.keys(e)) if (k !== 'timestamp' && !COLS.includes(k) && k !== 'classResources' && k !== 'resourceActor') rest[k] = e[k];
+    for (const k of Object.keys(e)) if (k !== 'timestamp' && !COLS.includes(k) && k !== 'classResources' && k !== 'resourceActor' && !(RESOURCES.includes(k) && (target || mana))) rest[k] = e[k];
     if (Object.keys(rest).length) more.push([n, rest]);
   });
   return { types, rows: rows.map((r) => JSON.stringify(r).replace(/null/g, '').slice(1, -1)).join(';'), more };
@@ -425,6 +425,8 @@ export function unpackEvents(p) {
     COLS.slice(1).forEach((c, i) => { const v = r[i + 2]; if (v !== null && v !== undefined) e[c] = c === 'tick' ? !!v : v; });
     const m = r[COLS.length + 1];
     if (m !== null && m !== undefined) { e.resourceActor = 1; e.classResources = [{ amount: m, max: r[COLS.length + 2], type: 0 }]; }
+    const hp = r[COLS.length + 3];
+    if (hp !== null && hp !== undefined) { e.resourceActor = 2; e.hitPoints = hp; e.maxHitPoints = 1000; }
     return e;
   });
   for (const [n, rest] of p.more) Object.assign(list[n], rest);

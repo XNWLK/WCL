@@ -1,5 +1,5 @@
-// The fight as a timeline: casts (stopped ones and gaps marked), own debuffs on each target, mana, and on request one
-// simulated fight. Hover, touch and the arrow keys show the details of one mark. All text goes in as text nodes.
+// The fight as a timeline: casts (stopped ones and gaps marked), own debuffs on each target, procs, mana, the boss's health,
+// and on request one simulated fight. goTo() shows a list of moments one after the other. Hover, touch and the arrow keys show the details of one mark. All text goes in as text nodes.
 import { el, clock, num, spellName } from './ui.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -50,7 +50,7 @@ export function gapsOf(record, gcd, spells) {
   return gaps;
 }
 
-function castLane(record, spells, gcd) {
+function castLane(record, spells, gcd, A) {
   const items = [];
   (record.casts || []).forEach(function (c) {
     const name = spellName(c.key, c.name, spells), stopped = c.status === 'stopped', lines = [];
@@ -59,6 +59,7 @@ function castLane(record, spells, gcd) {
     else if (long > 0.05) lines.push({ text: (c.channel ? 'Channeled ' : 'Cast time ') + sec(long) });
     else lines.push({ text: 'Instant' });
     if (c.missed) lines.push({ text: 'Missed or resisted', warn: true });
+    if (typeof c.wait === 'number' && c.wait > 0.3) lines.push({ text: 'Started ' + sec(c.wait) + ' after you were free' });
     if (c.target && c.target.name) lines.push({ text: 'On ' + c.target.name });
     const m = typeof c.mana === 'number' ? c.mana : null;
     if (m != null) lines.push({ text: num(m) + ' mana' });
@@ -66,7 +67,11 @@ function castLane(record, spells, gcd) {
       icon: c.key && spells[c.key] && spells[c.key].icon, instant: long <= 0.05 });
   });
   gapsOf(record, gcd, spells).forEach(function (g) {
-    items.push({ t: g.t, end: g.end, gap: true, title: 'Nothing cast', lines: [{ text: 'For ' + sec(g.end - g.t), warn: true }] });
+    const lines = [{ text: 'For ' + sec(g.end - g.t), warn: true }];
+    const known = ((A && A.gaps) || []).find(function (q) { return q.from < g.end && q.to > g.t; });
+    if (known && known.after) lines.push({ text: 'After ' + spellLabel(known.after, record, spells) });
+    if (known && known.before) lines.push({ text: 'Before ' + spellLabel(known.before, record, spells) });
+    items.push({ t: g.t, end: g.end, gap: true, title: 'Nothing cast', lines: lines });
   });
   (record.deaths || []).forEach(function (d) {
     const until = d.until == null ? record.dur : d.until;
@@ -76,7 +81,16 @@ function castLane(record, spells, gcd) {
   return { name: 'Your casts', h: LANE, items: items, kind: 'cast' };
 }
 
-function debuffLanes(record, spells) {
+// A gap names its neighbours by key or by name.
+export function spellLabel(x, record, spells) {
+  if (x && typeof x === 'object') return spellName(x.key, x.name, spells);
+  const by = record && record.totals && record.totals.byKey && record.totals.byKey[x];
+  return spells[x] || by ? spellName(x, by && by.name, spells) : String(x);
+}
+
+function debuffLanes(record, spells, A) {
+  const lost = {};
+  ((A && A.dots) || []).forEach(function (d) { lost[d.key] = (d.applications || []).filter(function (a) { return a.lostTicks > 0; }); });
   const all = (record.debuffs || []).filter(function (d) { return d.intervals && d.intervals.length; });
   const many = {};
   all.forEach(function (d) { many[d.key || d.name] = (many[d.key || d.name] || 0) + 1; });
@@ -90,7 +104,9 @@ function debuffLanes(record, spells) {
       const lines = [{ text: 'Up for ' + sec(i.end - i.start) }], again = Math.max(0, (i.applied || []).length - 1);
       if (again) lines.push({ text: 'Cast again ' + again + (again === 1 ? ' time' : ' times') + ' while up' });
       if (target) lines.push({ text: 'On ' + target });
-      return { t: i.start, end: i.end, cls: groupOf(d.key, spells), title: name, lines: lines, applied: i.applied || [] };
+      const bad = (lost[d.key] || []).filter(function (a) { return a.t > i.start - 0.2 && a.t < i.end + 0.2 && (i.applied || []).some(function (t) { return Math.abs(t - a.t) < 0.35; }); });
+      if (bad.length) lines.push({ text: bad.length + ' of them too early, ticks lost', warn: true });
+      return { t: i.start, end: i.end, cls: groupOf(d.key, spells), title: name, lines: lines, applied: i.applied || [], lost: bad.map(function (a) { return a.t; }) };
     }) };
   });
   return { lanes: lanes, more: list.length - shown.length };
@@ -108,18 +124,40 @@ function manaLane(record) {
   const pts = (record.mana || []).filter(function (p) { return typeof p.mana === 'number' && isFinite(p.mana); });
   if (pts.length < 2) return null;
   const max = pts.reduce(function (a, p) { return Math.max(a, p.max || 0, p.mana); }, 1);
-  return { name: 'Mana', h: MANA, kind: 'mana', max: max, items: pts.map(function (p) {
-    return { t: p.t, end: p.t, mana: p.mana, title: num(p.mana) + ' mana', lines: [{ text: Math.round(100 * p.mana / max) + '% of ' + num(max) }] };
+  return { name: 'Mana', h: MANA, kind: 'line', cls: 'mana', max: max, items: pts.map(function (p) {
+    return { t: p.t, end: p.t, v: p.mana, title: num(p.mana) + ' mana', lines: [{ text: Math.round(100 * p.mana / max) + '% of ' + num(max) }] };
   }) };
 }
 
-// o: { record, sim (or null), spells }   returns an element with setSim(sim)
+// The main boss's health, when the log has it.
+function healthLane(record) {
+  const pts = ((record.bossHp && record.bossHp.known && record.bossHp.list) || []).filter(function (p) { return typeof p.pct === 'number' && isFinite(p.pct) && isFinite(p.t); });
+  if (pts.length < 2) return null;
+  return { name: 'Boss health', h: MANA, kind: 'line', cls: 'hp', max: 100, items: pts.map(function (p) {
+    return { t: p.t, end: p.t, v: Math.max(0, Math.min(100, p.pct)), title: 'Boss at ' + num(p.pct, p.pct < 10 ? 1 : 0) + '%', lines: [] };
+  }) };
+}
+
+// Procs the review knows, from the buffs on the player.
+function procLanes(record, A, spells) {
+  return ((A && A.procs) || []).slice(0, 4).map(function (p) {
+    const iv = [];
+    (record.buffs || []).forEach(function (b) { if (b.key && b.key === p.key) iv.push.apply(iv, b.intervals || []); });
+    const name = spellName(p.key, p.name, spells);
+    return { name: name, h: SMALL, kind: 'debuff', items: iv.sort(function (a, b) { return a.start - b.start; }).map(function (i) {
+      return { t: i.start, end: i.end, cls: 'proc', title: name, lines: [{ text: 'Up for ' + sec(i.end - i.start) }] };
+    }) };
+  }).filter(function (l) { return l.items.length; });
+}
+
+// o: { record, sim (or null), spells }   returns an element with setSim(sim), setReview(A) and goTo({ title, times, index })
 export function makeTimeline(o) {
   const record = o.record, spells = o.spells || {}, id = 'tl' + (++serial);
   const gcd = (o.sim && o.sim.gcd) || 1.5;
   let casts = castLane(record, spells, gcd);
-  const debuffs = debuffLanes(record, spells), mana = manaLane(record);
-  let simul = null, list = null;
+  let debuffs = debuffLanes(record, spells), procs = [], review = null;
+  const mana = manaLane(record), health = healthLane(record);
+  let simul = null, list = null, lastSim = o.sim || null;
   const t0 = Math.min(0, Math.max(-6, casts.items.reduce(function (a, c) { return Math.min(a, c.t); }, 0)));
   const t1 = Math.max(record.dur || 1, 1);
 
@@ -139,7 +177,9 @@ export function makeTimeline(o) {
   const tip = el('div', { className: 'tip', hidden: true });
   tip.setAttribute('aria-hidden', 'true');
   const frame = el('div', { className: 'tl' }, names, scroll);
-  root.append(bar, frame, legend(!!mana), help, say, tip);
+  const moments = el('div', { className: 'moments', hidden: true }), found = { title: '', times: null, at: 0 };
+  let keys = legend(false, false);
+  root.append(bar, moments, frame, keys, help, say, tip);
   if (debuffs.more > 0) root.append(el('p', { className: 'hint' }, debuffs.more + ' shorter debuffs are not drawn.'));
   list = castTable(casts.items);
   root.append(list);
@@ -151,7 +191,7 @@ export function makeTimeline(o) {
 
   function draw() {
     sel = null; hide();
-    lanes = [casts].concat(simul && box.checked ? [simul] : [], debuffs.lanes, mana ? [mana] : []);
+    lanes = [casts].concat(simul && box.checked ? [simul] : [], debuffs.lanes, procs, mana ? [mana] : [], health ? [health] : []);
     pps = Math.min(90, room() / (t1 - t0) * zoom);
     const width = Math.max(1, Math.floor((t1 - t0) * pps));
     let y = RULER;
@@ -171,7 +211,12 @@ export function makeTimeline(o) {
     });
     lanes.forEach(function (l, i) {
       if (i) s('line', { x1: 0, x2: width, y1: l.y - GAP / 2, y2: l.y - GAP / 2, class: 'rule' }, svg);
-      if (l.kind === 'mana') drawMana(svg, l); else l.items.forEach(function (it) { drawItem(svg, l, it); });
+      if (l.kind === 'line') drawLine(svg, l); else l.items.forEach(function (it) { drawItem(svg, l, it); });
+    });
+    (found.times || []).forEach(function (t, i) {
+      const on = i === found.at ? ' on' : '';
+      s('line', { x1: x(t), x2: x(t), y1: RULER - 1, y2: height, class: 'momentline' + on }, svg);
+      s('path', { d: 'M' + (x(t) - 5) + ' ' + (RULER - 8) + 'h10l-5 7z', class: 'moment' + on }, svg);
     });
     cursor = s('line', { x1: 0, x2: 0, y1: RULER, y2: height, class: 'cursor', visibility: 'hidden' }, svg);
     pick = s('rect', { x: 0, y: 0, width: 0, height: 0, rx: 4, class: 'pick', visibility: 'hidden' }, svg);
@@ -202,31 +247,83 @@ export function makeTimeline(o) {
       else s('text', { x: x0 + inner / 2, y: l.y + l.h / 2 + 3.5, class: 'short' }, svg).textContent = initials(it.title);
     }
     (it.applied || []).slice(1).forEach(function (t) {
-      s('line', { x1: x(t), x2: x(t), y1: l.y + 1, y2: l.y + l.h - 1, class: 'tickmark' }, svg);
+      const bad = (it.lost || []).some(function (q) { return Math.abs(q - t) < 0.35; });
+      s('line', { x1: x(t), x2: x(t), y1: l.y + (bad ? -1 : 1), y2: l.y + l.h + (bad ? 1 : -1), class: bad ? 'lostmark' : 'tickmark' }, svg);
     });
   }
 
-  function drawMana(svg, l) {
+  function drawLine(svg, l) {
     const py = function (m) { return l.y + 3 + (l.h - 6) * (1 - m / l.max); };
-    const pts = l.items.map(function (p) { return x(Math.max(t0, p.t)).toFixed(1) + ' ' + py(p.mana).toFixed(1); });
+    const pts = l.items.map(function (p) { return x(Math.max(t0, p.t)).toFixed(1) + ' ' + py(p.v).toFixed(1); });
     const first = x(Math.max(t0, l.items[0].t)), last = x(l.items[l.items.length - 1].t);
-    s('path', { d: 'M' + first + ' ' + (l.y + l.h) + ' L' + pts.join(' L') + ' L' + last + ' ' + (l.y + l.h) + ' Z', class: 'mana-area' }, svg);
-    s('path', { d: 'M' + pts.join(' L'), class: 'mana-line' }, svg);
+    s('path', { d: 'M' + first + ' ' + (l.y + l.h) + ' L' + pts.join(' L') + ' L' + last + ' ' + (l.y + l.h) + ' Z', class: l.cls + '-area' }, svg);
+    s('path', { d: 'M' + pts.join(' L'), class: l.cls + '-line' }, svg);
   }
 
   // The comparison comes later than the log: the sim's fight and its global cooldown (gaps) are added then.
   root.setSim = function (sim) {
+    lastSim = sim || null;
     simul = sim && sim.sample && sim.sample.length ? simLane(sim, spells) : null;
     boxLabel.hidden = !simul;
-    casts = castLane(record, spells, (sim && sim.gcd) || 1.5);
-    const fresh = castTable(casts.items);
-    list.replaceWith(fresh); list = fresh;
+    relist();
     draw();
   };
 
+  // The review adds what it found: early recasts, procs, what lay around a gap.
+  root.setReview = function (A) {
+    review = A || null;
+    debuffs = debuffLanes(record, spells, review);
+    procs = procLanes(record, review, spells);
+    const fresh = legend(procs.length > 0, debuffs.lanes.some(function (l) { return l.items.some(function (i) { return i.lost.length; }); }));
+    keys.replaceWith(fresh); keys = fresh;
+    relist();
+    draw();
+  };
+
+  function relist() {
+    casts = castLane(record, spells, (lastSim && lastSim.gcd) || 1.5, review);
+    const fresh = castTable(casts.items, list && list.open);
+    if (list) { list.replaceWith(fresh); list = fresh; }
+  }
+
+  // Moments of one point of the review: marked above the picture, with buttons from one to the next.
+  root.goTo = function (m) {
+    const times = (m.times || []).filter(function (t) { return typeof t === 'number' && isFinite(t); }).map(function (t) { return Math.max(t0, Math.min(t1, t)); }).sort(function (a, b) { return a - b; });
+    found.times = times.length ? times : null;
+    if (!times.length) { moments.hidden = true; draw(); return; }
+    const n = times.length, prev = el('button', { type: 'button', ariaLabel: 'Earlier moment' }, '‹'), next = el('button', { type: 'button', ariaLabel: 'Later moment' }, '›'),
+      count = el('span', { className: 'count' }), close = el('button', { type: 'button', className: 'quiet' }, 'Clear');
+    moments.replaceChildren(el('b', null, m.title || ''), el('span', { className: 'tl-group' }, prev, next), count, close);
+    moments.hidden = false;
+    function step(i, speak) {
+      found.at = Math.max(0, Math.min(n - 1, i));
+      prev.disabled = found.at === 0; next.disabled = found.at === n - 1;
+      count.textContent = (found.at + 1) + ' of ' + n + ', at ' + clock(times[found.at], true);
+      view(times[found.at]);
+      if (speak) say.textContent = (m.title || '') + ', ' + count.textContent;
+    }
+    prev.addEventListener('click', function () { step(found.at - 1, true); if (prev.disabled) next.focus(); });
+    next.addEventListener('click', function () { step(found.at + 1, true); if (next.disabled) prev.focus(); });
+    close.addEventListener('click', function () { found.times = null; moments.hidden = true; draw(); scroll.focus(); });
+    requestAnimationFrame(function () {                        // the tab has just been opened: now it has a width
+      if (found.times !== times) return;
+      step(m.index || 0, true);
+      (n > 1 ? next.disabled ? prev : next : close).focus({ preventScroll: true });
+      root.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  // About 40 seconds around a time (fewer on a phone), with the time in the middle.
+  function view(t) {
+    const want = Math.min(90, Math.max(14, room() / Math.min(40, t1 - t0))), base = room() / (t1 - t0);
+    if (pps < want * 0.75 || zoom === 1) zoom = Math.max(1, want / base);
+    draw();
+    scroll.scrollLeft = x(t) - scroll.clientWidth / 2;
+  }
+
   // The mark of a lane closest to a time: the one covering it (casts before gaps), else the nearest within reach.
   function nearest(l, t) {
-    let best = -1, bestD = l.kind === 'mana' ? Infinity : Math.max(0.4, 12 / pps);
+    let best = -1, bestD = l.kind === 'line' ? Infinity : Math.max(0.4, 12 / pps);
     l.items.forEach(function (it, i) {
       const d = t < it.t ? it.t - t : t > it.end ? t - it.end : 0;
       const better = d < bestD || (d === bestD && best >= 0 && (l.items[best].gap || l.items[best].dead) && !it.gap && !it.dead) || (d === 0 && best >= 0 && d === bestD && it.t > l.items[best].t);
@@ -242,7 +339,7 @@ export function makeTimeline(o) {
     const x0 = x(Math.max(t0, it.t)), x1 = Math.max(x0 + 4, x(Math.min(t1, it.end)));
     cursor.setAttribute('x1', x0); cursor.setAttribute('x2', x0); cursor.setAttribute('visibility', 'visible');
     pick.setAttribute('x', x0 - 2); pick.setAttribute('width', x1 - x0 + 4); pick.setAttribute('y', l.y - 1); pick.setAttribute('height', l.h + 2);
-    pick.setAttribute('visibility', l.kind === 'mana' ? 'hidden' : 'visible');
+    pick.setAttribute('visibility', l.kind === 'line' ? 'hidden' : 'visible');
     const when = clock(it.t, true) + (it.end - it.t > 0.05 ? ' to ' + clock(it.end, true) : '');
     tip.textContent = '';
     tip.append(el('b', null, it.title), el('span', null, when + (l.sim ? ', ' + l.name : '')));
@@ -326,7 +423,7 @@ export function makeTimeline(o) {
   return root;
 }
 
-function legend(hasMana) {
+function legend(hasProcs, hasLost) {
   const ul = el('ul', { className: 'legend' });
   function entry(text, make) {
     const g = s('svg', { viewBox: '0 0 16 12', 'aria-hidden': 'true' });
@@ -343,21 +440,28 @@ function legend(hasMana) {
     s('rect', { x: 0, y: 1, width: 16, height: 10, rx: 3, class: 'c-shadow' }, g);
     s('line', { x1: 8, x2: 8, y1: 1, y2: 11, class: 'tickmark' }, g);
   });
+  if (hasLost) entry('Orange line in a debuff: cast again too early, ticks lost', function (g) {
+    s('rect', { x: 0, y: 1, width: 16, height: 10, rx: 3, class: 'c-shadow' }, g);
+    s('line', { x1: 8, x2: 8, y1: 0, y2: 12, class: 'lostmark' }, g);
+  });
+  if (hasProcs) entry('Proc', function (g) { s('rect', { x: 0, y: 1, width: 16, height: 10, rx: 3, class: 'c-proc' }, g); });
   return ul;
 }
 
 // The same casts as a table, for readers that cannot use the picture.
-function castTable(items) {
-  const body = el('tbody'), box = el('details', null, el('summary', null, 'Casts as a list (' + items.length + ')'));
+function castTable(items, open) {
+  const body = el('tbody'), box = el('details', { open: !!open }, el('summary', null, 'Casts as a list (' + items.length + ')'));
   let filled = false;
-  box.addEventListener('toggle', function () {
-    if (filled || !box.open) return;
+  if (open) fill();
+  box.addEventListener('toggle', function () { if (box.open) fill(); });
+  function fill() {
+    if (filled) return;
     filled = true;
     items.forEach(function (it) {
       body.append(el('tr', null, el('td', { className: 'num' }, clock(it.t, true)), el('th', { scope: 'row' }, it.title),
         el('td', it.stopped || it.gap || it.dead ? { className: 'warntext' } : null, it.lines.map(function (l) { return l.text; }).join(', '))));
     });
-  });
+  }
   box.append(el('div', { className: 'scroll tall' }, el('table', null,
     el('thead', null, el('tr', null, el('th', { scope: 'col', className: 'num' }, 'Time'), el('th', { scope: 'col' }, 'Spell'), el('th', { scope: 'col' }, 'Details'))), body)));
   return box;

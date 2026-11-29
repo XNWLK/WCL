@@ -418,5 +418,178 @@ for (const b of C.BUILDS) {
   console.log(`  15 bosses of 120-358 s, ${client.ITERATIONS} fights each: ${((performance.now() - t1) / 1000).toFixed(1)} s`);
 }
 
+// ---------- 8. review: curves, rates, the replay of the player's own casts; what if ----------
+// A sim fight as a record, the way a perfect log of it would look.
+const CTX = startWorker(), RWL = CTX.ctx.WL;
+function simRecord(buildKey, dur, i, o = {}) {
+  const x = CTX.ctx.setup({ character: { buildKey, race: o.race || 'orc', gearMode: 'preBis' }, dur, iterations: 1 });
+  const r = RWL.simulateOnce(x.build, x.race, x.cfg, { stats: x.stats, table: x.table, seed: RWL.fightParams(x.cfg, i).seed, duration: dur, log: true });
+  const raw = r.log.filter((e) => e.type === 'cast' && !CTX.ctx.NO_CAST.test(e.spell)), boss = { id: 9, inst: 1, name: 'x', boss: true };
+  const cons = Object.fromEntries(RWL.activeConsumables(x.cfg).map((c) => [c.name, c.key])), casts = [], used = [], iv = (r.auras['dot:immolate'] || []).map(([start, end]) => ({ start, end }));
+  const item = (key, t) => { const id = BUFF_MAP.find((b) => b.key === key).ids[0]; used.push({ id, name: 'x', t }); casts.push({ t, end: t, key: null, id, name: 'x', status: 'done', instant: true, channel: false, offGcd: true, missed: false, target: null }); };
+  CTX.ctx.sampleOf(r.log, dur).forEach((c, n) => {
+    const e = raw[n], end = e.t + (e.castTime || 0);
+    if (/^item:/.test(e.spell)) { item(e.spell.slice(5), e.t); return; }
+    const missed = r.log.some((q) => q.type === 'miss' && q.spell === e.spell && q.n == null && Math.abs(q.t - (e.channel ? e.t : end)) < 0.002);
+    casts.push({ t: c.t, end: c.end, key: c.key, id: 1, name: c.key, status: 'done', instant: !e.castTime, channel: !!e.channel, offGcd: false, missed, target: c.key === 'lifeTap' ? null : boss, ...(end > dur ? { cut: true } : {}) });
+  });
+  const press = (key, t) => casts.push({ t, end: t, key, id: 1, name: key, status: 'done', instant: true, channel: false, offGcd: true, missed: false, target: null });
+  for (const e of r.log) {
+    if (e.type === 'racial') press({ orc: 'bloodFury', troll: 'berserking', gnome: 'eureka' }[x.race], e.t);
+    if (e.type === 'buff' && e.spell === 'amplifyCurse') press('amplifyCurse', e.t);
+    if (e.type === 'consumable') item(cons[e.spell], e.t);
+    if (e.type === 'trinket') used.push({ id: 1, name: e.spell, t: e.t });
+  }
+  casts.sort((a, b) => a.t - b.t);
+  const byKey = {};
+  for (const k of Object.keys(r.bySpell)) { const b = r.bySpell[k]; byKey[CTX.ctx.pageKey(k)] = { casts: b.casts, hits: b.hits, crits: b.crits, ticks: b.ticks, tickCrits: b.tickCrits, misses: b.misses, dmg: b.dmg }; }
+  return { rec: rec({ dur, casts, used, debuffs: iv.length ? [{ key: 'immolate', target: boss, intervals: iv }] : [], pets: x.build.pet ? [{ id: 5, kind: x.build.pet }] : [],
+    combatant: { gear: [], talents: null, stats: {}, auras: x.build.sacrifice ? [{ id: { imp: 18789, succubus: 18791 }[x.build.sacrifice], name: '' }] : [] }, totals: { damage: r.total, own: r.total - r.petDmg, pet: r.petDmg, byKey } }), dps: r.dps, r, x };
+}
+{
+  client.setWorkerFactory(() => new FakeWorker());
+  const D = 180, N = QUICK ? 5 : 14, IT = QUICK ? 12 : 20;
+  const chOf = (buildKey, o = {}) => C.makeCharacter({ buildKey, race: 'orc', gearMode: 'preBis', ...o });
+  for (const b of C.BUILDS) {
+    // the replay adds nothing, loses nothing, and gives the sim's average
+    const t0 = performance.now(), full = await client.review({ record: simRecord(b.key, D, 7000).rec, character: chOf(b.key) }), ms = performance.now() - t0;
+    const sim = await client.simulate({ record: rec({ dur: D }), character: chOf(b.key), iterations: 200 });
+    ok(near(full.dps, sim.dps, 1e-6) && full.iterations === 200 && full.step === 1, `${b.key}: the review plays the sim's own fights`);
+    const c = full.curve, last = D;
+    ok(c.mean.length === D + 1 && c.lo.length === D + 1 && c.hi.length === D + 1 && full.mana.mean.length === D + 1, `${b.key}: a point each second`);
+    ok(['mean', 'lo', 'hi'].every((k) => c[k].every((v, i, a) => Number.isFinite(v) && (i === 0 || v >= a[i - 1] - 1e-6))) && c.lo.every((v, i) => v <= c.hi[i]) && c.lo[last] < c.mean[last] && c.mean[last] < c.hi[last], `${b.key}: the curves only rise`);
+    ok(near(c.mean[last] / (full.dps * D), 1, 1e-9), `${b.key}: the curve ends at DPS times length (${c.mean[last]} / ${full.dps * D})`);
+    ok(near(c.lo[last] / D, sim.sorted[20], 2) && near(c.hi[last] / D, sim.sorted[179], 2), `${b.key}: 10th and 90th percentile`);
+    ok(full.mana.mean.every((v) => v >= 0 && v <= full.mana.max + 1) && full.mana.mean[0] > 0.8 * full.mana.max && Math.min(...full.mana.mean) < 0.7 * full.mana.max, `${b.key}: mana`);
+    const R = full.rates;
+    ok(Object.values(R).every((r) => Object.values(r).every((v) => Number.isFinite(v) && v >= 0) && r.critPct <= 100 && r.missPct <= 100 && r.crits <= r.hits && r.tickCrits <= r.ticks), `${b.key}: rates are numbers`);
+    ok(Object.keys(R).every((k) => !sim.byKey[k] || (near(R[k].casts, sim.byKey[k].casts, 1e-6) && near(R[k].dmg, sim.byKey[k].dmg, 1e-3))), `${b.key}: rates = the sim's rows`);
+    ok(Object.keys(R).every((k) => near(R[k].avgHit * R[k].hits + R[k].avgTick * R[k].ticks, R[k].dmg, 0.01 * R[k].dmg + 30)), `${b.key}: hits and ticks give the damage ${Object.keys(R).filter((k) => !near(R[k].avgHit * R[k].hits + R[k].avgTick * R[k].ticks, R[k].dmg, 0.01 * R[k].dmg + 30))}`);
+    ok(R.corruption.critPct === R.corruption.tickCritPct && R.corruption.missPct > 0.5 && R.corruption.missPct < 18 && R.corruption.avgHit === 0 && R.corruption.castSeconds >= 1 && R.lifeTap.castSeconds >= 1, `${b.key}: Corruption ${JSON.stringify(R.corruption)}`);
+    const tot = Object.keys(R).reduce((s, k) => s + (['petMelee', 'firebolt', 'lashOfPain', 'demonicBrand', 'lifeTap'].includes(k) ? 0 : R[k].casts * R[k].castSeconds), 0) + R.lifeTap.casts * R.lifeTap.castSeconds;
+    ok(near(tot, sim.busy, 3), `${b.key}: the seconds of the casts are the busy time (${tot.toFixed(1)} / ${sim.busy.toFixed(1)})`);
+    ok(full.execute.pct === 35 && near(0.65 * full.execute.dpsBefore + 0.35 * full.execute.dpsAfter, full.dps, 0.01), `${b.key}: before and below the execute line`);
+    const cd = full.cooldowns;
+    ok(cd.bloodFury && cd.bloodFury.uses >= 1 && cd.bloodFury.uses <= 2 && cd.bloodFury.first < 70 && cd.majorSpellblasting && cd.majorSpellblasting.name === 'Major Spellblasting Potion' && cd.demonicRune, `${b.key}: cooldowns ${Object.keys(cd)}`);
+    ok(/destro/.test(b.key) ? cd.conflagrate.uses > 8 && cd.shadowburn.uses > 5 : !cd.conflagrate, `${b.key}: Conflagrate`);
+    ok(Object.values(full.procs).every((p) => p.used <= p.gained && p.gained > 0) && (b.talents.nightfall ? full.procs.shadowTrance.gained > 2 && full.procs.shadowTrance.used > 0.6 * full.procs.shadowTrance.gained : !full.procs.shadowTrance) && (!b.talents.decimation || full.procs.decimation.gained > 1), `${b.key}: procs ${JSON.stringify(full.procs)}`);
+
+    let own = 0, play = 0, worst = 0;
+    for (let i = 0; i < N; i++) {
+      const s = simRecord(b.key, D, 7000 + i), q = (await client.review({ record: s.rec, character: chOf(b.key), iterations: IT })).replay;
+      ok(q.ok && q.skipped < 1 && q.moved < 1 && q.reason === '' && q.sorted.length === IT, `${b.key}: replay ${i}: ${q.reason} skipped ${q.skipped} moved ${q.moved}`);
+      own += s.dps / N; play += q.dps / N; worst = Math.max(worst, Math.abs(q.dps / sim.dps - 1));
+      if (i === 0) {
+        const n = {};
+        for (const a of client.replayInput(s.rec).casts) if (!(a[3] === 'miss' && !['direct'].includes(RWL.SPELLS[a[2]].kind))) n[a[2]] = (n[a[2]] || 0) + 1;
+        const extra = Object.keys(q.byKey).filter((k) => RWL.SPELLS[k] && q.byKey[k].casts > (n[k] || 0) + 1e-9), lost = Object.keys(n).filter((k) => q.byKey[k] && q.byKey[k].casts < n[k] - 1.5 && k !== 'searingPain');
+        ok(!extra.length && !lost.length, `${b.key}: the replay casts what the player cast, nothing else: ${extra} ${lost}`);
+      }
+    }
+    console.log(`  ${b.key.padEnd(18)} sim ${sim.dps.toFixed(0)}, ${N} fights ${own.toFixed(0)}, their casts replayed ${play.toFixed(0)} (${(100 * (play / own - 1)).toFixed(2)}% / ${(100 * (play / sim.dps - 1)).toFixed(2)}%, one list at most ${(100 * worst).toFixed(1)}% off), review ${(ms / 1000).toFixed(1)} s`);
+    ok(near(play / sim.dps, 1, QUICK ? 0.04 : 0.02), `${b.key}: the replay of the sim's casts is the sim`);
+
+    // a hole of 20 s, only the filler out, stopped casts out
+    const s = simRecord(b.key, D, 7003), whole = (await client.review({ record: s.rec, character: chOf(b.key), iterations: 60 })).replay;
+    const cut = async (f) => (await client.review({ record: { ...s.rec, casts: s.rec.casts.map(f).filter(Boolean) }, character: chOf(b.key), iterations: 60 })).replay;
+    const hole = await cut((q) => (q.t >= 80 && q.t < 100 ? null : q));
+    const lost = (whole.dps - hole.dps) / whole.dps / (20 / D);
+    ok(hole.ok && lost > 0.35 && lost < 1.5 && hole.casts < whole.casts, `${b.key}: a 20 s hole loses ${lost.toFixed(2)} of 20 s of damage`);
+    const filler = { wrack_ds: 'wrack', demo_pact_succ_sb: 'shadowBolt', demo_pact_fire: 'searingPain' }[b.key] || 'incinerate';
+    if (filler !== 'wrack' && filler !== 'searingPain') {
+      let out = 0;
+      const none = await cut((q) => (q.key === filler && q.t >= 60 && q.t < 100 ? (out++, null) : q)), each = (whole.dps - none.dps) * D / out;
+      ok(out > 5 && near(each / R[filler].perCast, 1, 0.3), `${b.key}: each ${filler} left out costs ${each.toFixed(0)} (the sim's ${R[filler].perCast.toFixed(0)})`);
+    }
+    const few = await cut((q) => (q.t < 6 ? q : null));
+    ok(few.ok && few.dps < 0.45 * whole.dps && Object.keys(few.byKey).every((k) => k !== 'lifeTap' || few.byKey[k].casts < 3), `${b.key}: the first 6 s alone: the sim does not play on (${few.dps})`);
+    const stopped = await cut((q) => (q.t >= 80 && q.t < 100 && !q.offGcd ? { ...q, status: 'stopped' } : q));
+    ok(near(stopped.dps / hole.dps, 1, 0.02), `${b.key}: stopped casts: their time stays empty`);
+  }
+
+  // what makes the replay refuse
+  const s = simRecord('destro_incin_succ', 60, 7100), ch = chOf('destro_incin_succ');
+  const go = async (r, c = ch) => (await client.review({ record: r, character: c, iterations: 10 })).replay;
+  const refused = async (label, r, re, c) => { const q = await go(r, c); ok(!q.ok && re.test(q.reason) && q.dps === null && q.sorted.length === 0 && Object.keys(q.byKey).length === 0, `${label}: ${q.ok} "${q.reason}"`); };
+  ok((await go(s.rec)).ok, 'the short fight is played');
+  await refused('no casts', { ...s.rec, noCasts: true, casts: [] }, /no casts of yours/);
+  await refused('only stopped', { ...s.rec, casts: s.rec.casts.map((c) => ({ ...c, status: 'stopped' })) }, /Too few casts/);
+  await refused('no demon', { ...s.rec, totals: { ...s.rec.totals, pet: 0, byKey: {} } }, /no demon did damage/);
+  await refused('another demon', { ...s.rec, pets: [{ id: 5, kind: 'imp' }], totals: { ...s.rec.totals, byKey: by({ firebolt: [9, 900] }).byKey } }, /You had the Imp out, the sim has the Succubus/);
+  await refused('demon against none', s.rec, /plays without a demon/, chOf('destro_incin_ds'));
+  await refused('another build', s.rec, /talents that the sim's character does not have/, chOf('demo_pact_succ_sb'));
+  await refused('two targets', { ...s.rec, casts: s.rec.casts.map((c, i) => (c.target && i % 3 === 0 ? { ...c, target: { id: 10, inst: 1 } } : c)) }, /on other enemies/);
+  await refused('sacrifice', { ...s.rec, combatant: { gear: [], talents: null, stats: {}, auras: [{ id: 18789, name: 'Burning Wish' }] } }, /sacrificed the Imp/);
+  await refused('Conflagrate without Immolate', { ...s.rec, casts: s.rec.casts.filter((c) => c.key !== 'immolate') }, /Conflagrate without Immolate/);
+  ok((await go({ ...s.rec, casts: s.rec.casts.filter((c) => c.key !== 'immolate' && c.key !== 'conflagrate') })).ok, 'neither of them: played');
+  const add = await go({ ...s.rec, casts: s.rec.casts.map((c) => (c.key === 'corruption' && c.t > 20 ? { ...c, target: { id: 10, inst: 1 } } : c)) });
+  ok(add.skipped >= 1, 'a DoT on an add is left out and counted: ' + add.skipped);
+  const tight = await go({ ...s.rec, casts: s.rec.casts.map((c) => ({ ...c, t: c.t * 0.97, end: c.end * 0.97 })) });
+  ok(tight.ok && tight.moved === 0 && tight.castSpeed < 0.98, `3% faster than the sim: nothing is moved (${tight.reason} ${tight.moved} ${tight.castSpeed})`);
+  const calm = simRecord('demo_pact_succ_sb', 60, 7100).rec, slow = await go({ ...calm, dur: 90, casts: calm.casts.map((c) => ({ ...c, t: c.t * 1.5, end: c.end * 1.5 })) }, chOf('demo_pact_succ_sb'));
+  ok(slow.ok && slow.moved === 0, 'slower than the sim: gaps stay gaps');
+  const pre = await go({ ...s.rec, casts: [{ t: -1.2, end: 0.4, key: 'incinerate', status: 'done', target: null }, { t: -30, end: -29, key: 'shadowBolt', status: 'done' }, ...s.rec.casts.map((c) => ({ ...c, t: c.t + 0.4, end: c.end + 0.4 }))] });
+  ok(pre.ok && pre.byKey.incinerate.casts === (await go(s.rec)).byKey.incinerate.casts + 1 - (s.rec.casts.some((c) => c.key === 'incinerate' && c.t + 0.4 >= 60) ? 1 : 0), 'a cast begun before the pull counts');
+  const away = await go({ ...s.rec, petHits: { gaps: [{ from: 10, to: 30 }] } });
+  ok(away.ok && away.notes.some((n) => /did nothing for 20 s/.test(n)), 'a demon that was away: a note');
+  const trinket = Object.values(s.x.cfg.gearBuilder.slots).map((e) => RWL.TRINKET_FX[e.id]).find((f) => f && f.use && f.use.kind !== 'mana');
+  if (trinket) ok((await go({ ...s.rec, used: [] })).notes.some((n) => n.includes(trinket.name)), 'a trinket that was not used: a note');
+  const bare = await go({ ...s.rec, used: [], casts: s.rec.casts.filter((c) => !c.offGcd) });
+  ok(bare.ok && bare.dps < (await go(s.rec)).dps, 'no racial, potion or trinket in the log: none in the replay');
+
+  // odd input, straight to the worker and through the client
+  const w = (job, type = 'review') => call({ type, id: 8, job: { character: { buildKey: 'wrack_ds' }, dur: 30, iterations: 4, ...job } });
+  for (const log of [undefined, null, 5, 'x', {}, { casts: 'x' }, { casts: [null, 5, {}, ['a', 'b', 'c'], [NaN, 1, 'wrack'], [1, 2, '__proto__'], [1, 2, 'constructor'], [1, 2, {}], [1e9, 2, 'wrack']] }, { reason: 'no' }]) {
+    const m = await w({ log }); ok(m.type === 'done' && m.sim.replay.ok === false && m.sim.replay.reason.length > 1 && m.sim.curve.mean.length === 31, 'odd log ' + JSON.stringify(log) + ' ' + (m.message || m.sim.replay.reason));
+  }
+  const odd = await w({ log: { casts: [[0, 0, 'corruption'], [0, 0, 'corruption', 5], [0, 99, 'wrack', {}], [0.5, 0.2, 'shadowBolt'], [9, 8, 'lifeTap'], [29.999, 40, 'shadowBolt'], ['1', null, 'wrack']], racial: 'x', powerInfusion: [null, 'y', 1e9], items: { demonicRune: [1, 2, 3], __proto__: 5, x: [1] }, used: [null, 5, { name: {}, t: 'x' }], elsewhere: 'x', petAway: {}, pet: 5, sacrifice: {} } });
+  ok(odd.type === 'done' && Object.values(odd.sim.replay.byKey).every((r) => Number.isFinite(r.dmg)), 'odd casts ' + JSON.stringify(odd.message || odd.sim.replay.reason));
+  for (const r of [null, undefined, 5, {}, rec(), { casts: 'x' }, { casts: [null, { status: 'done', key: 'wrack', t: 'x' }, { status: 'done', key: '__proto__', t: 1 }], buffs: [null, { key: 'bloodFury', intervals: 'x' }], dmg: [null, 5], debuffs: [{ key: 'immolate', intervals: [null] }], totals: 5, used: [null], petHits: 5 }, { casts: [{ status: 'done', key: 'wrack', t: 1, end: 'x', target: 5 }], totals: { byKey: { petMelee: null } } }]) {
+    const x = client.replayInput(r); ok(Array.isArray(x.casts) && typeof x.reason === 'string' && x.casts.every((c) => c.length === 4 && Number.isFinite(c[0]) && Number.isFinite(c[1])), 'odd record');
+  }
+  const tricky = simRecord('wrack_ds', 60, 7200), w2 = startWorker(), before = JSON.stringify(w2.ctx.WL.SPELLS), acts = Object.keys(w2.ctx.WL.ACTIONS).length;
+  const num2 = (b) => w2.ctx.WL.simulate(w2.ctx.WL.BUILDS.find((x) => x.key === b), 'orc', w2.ctx.WL.applyPageDefaults(JSON.parse(JSON.stringify(w2.ctx.WL.DEFAULT_CONFIG))), { iterations: 30, log: false }).dps, n0 = num2('wrack_ds');
+  await new Promise((done) => { w2.on((m) => { if (m.type !== 'progress') done(); }); w2.send({ type: 'review', id: 1, job: { character: { buildKey: 'wrack_ds', race: 'orc' }, dur: 60, iterations: 10, log: client.replayInput(tricky.rec) } }); });
+  ok(JSON.stringify(w2.ctx.WL.SPELLS) === before && Object.keys(w2.ctx.WL.ACTIONS).length === acts && num2('wrack_ds') === n0, 'a replay leaves the sim as it was');
+  ok(JSON.stringify([...RWL.TIMELINE_SPELLS].sort()) === JSON.stringify(client.SPELL_KEYS ? [...client.SPELL_KEYS].sort() : []), 'the list of spells is the sim\'s');
+
+  // the client: cached by character, length and casts; cancel
+  const r0 = simRecord('wrack_ds', 45, 7300).rec, cw = chOf('wrack_ds'), seen = [];
+  const [v1, v2] = await Promise.all([client.review({ record: r0, character: cw, iterations: 20 }, (p) => seen.push(p)), client.review({ record: { ...r0 }, character: cw, iterations: 20 })]);
+  ok(JSON.stringify(v1) === JSON.stringify(v2) && seen.length > 2 && seen[seen.length - 1] === 1 && seen.every((p, i) => i === 0 || p >= seen[i - 1]), 'review: progress, one run for the same fight');
+  v1.curve.mean[0] = -1; ok((await client.review({ record: r0, character: cw, iterations: 20 })).curve.mean[0] !== -1, 'a changed review does not reach the cache');
+  ok((await client.review({ record: { ...r0, casts: r0.casts.slice(0, 20) }, character: cw, iterations: 20 })).replay.dps < v2.replay.dps, 'other casts: another review');
+  const a1 = new AbortController(), a2 = new AbortController(), t1 = performance.now();
+  const p1 = client.review({ record: { ...r0, dur: 900 }, character: cw, iterations: 500, signal: a1.signal }), p2 = client.whatIf({ record: { ...r0, dur: 901 }, character: cw, signal: a2.signal });
+  setTimeout(() => { a1.abort(); setTimeout(() => a2.abort(), 400); }, 200);
+  const res = await Promise.allSettled([p1, p2]);
+  ok(res.every((x) => x.status === 'rejected' && x.reason.name === 'AbortError') && performance.now() - t1 < 6000, 'review and what if can be cancelled');
+  ok((await client.simulate({ record: rec({ dur: 32 }), character: cw, iterations: 10 })).dps > 0, 'works after it');
+  for (const f of [client.review, client.whatIf]) for (const o of [undefined, {}, { record: rec({ game: 'classic' }), character: cw }, { record: rec(), character: null }]) ok((await Promise.allSettled([f(o)]))[0].status === 'rejected', 'refused');
+
+  // what if: nothing usual is there but Arcane Intellect
+  const logRec = rec({ dur: 120, auras: { known: true, at: 'pull', list: [{ id: 23028, name: '', share: 1, atPull: true, stacks: 1 }] }, bossDebuffs: { known: true, list: [] }, used: [], weapon: { temporaryEnchant: null, permanentEnchant: null } });
+  const cb = { ...C.makeCharacter({ buildKey: 'demo_pact_succ_sb', race: 'none', buffMode: 'log' }, C.guessCharacter(logRec)) }, prog = [];
+  const t2 = performance.now(), q = await client.whatIf({ record: logRec, character: cb, ...(QUICK ? { iterations: 30 } : {}) }, (p) => prog.push(p)), secs = (performance.now() - t2) / 1000;
+  const row = (id) => q.rows.find((x) => x.id === id) || {};
+  ok(q.rows.every((x) => Number.isFinite(x.delta) && Number.isFinite(x.err) && x.err >= 0 && typeof x.note === 'string' && x.title && ['buffs', 'stats', 'builds', 'race'].includes(x.group)) && new Set(q.rows.map((x) => x.group + x.id)).size === q.rows.length, 'what if: rows');
+  ok(near(q.base, (await client.simulate({ record: logRec, character: cb, iterations: q.iterations })).dps, 1e-6), 'what if: the base is the sim');
+  ok(['b:markOfTheWild', 'b:moonkinAura', 'c:flaskSupremePower', 'c:greaterArcaneElixir', 'c:shadowPower', 'c:bakedSalmon', 'c:wizardOil', 'd:sunderArmor', 'd:judgementOfWisdom'].every((k) => row(k).group === 'buffs') && !q.rows.some((x) => ['b:arcaneIntellect', 'c:buildOil', 'b:restorativeTotems', 'b:powerInfusion'].includes(x.id)), 'what if: the missing ones ' + q.rows.filter((x) => x.group === 'buffs').map((x) => x.id));
+  ok(row('c:flaskSupremePower').delta > 40 && row('b:moonkinAura').delta > 5 && row('d:sunderArmor').delta > 5 && row('b:fortitude').delta === 0 && /none of your damage/.test(row('b:fortitude').note), 'what if: signs of the buffs');
+  ok(row('all').delta > row('c:flaskSupremePower').delta * 1.5 && row('all').delta > 150, 'what if: all together ' + row('all').delta);
+  ok(row('sp').delta > 3 && row('sp').delta < 15 && row('critPct').delta > 0 && row('hastePct').delta > 0 && row('int').delta > 0 && row('spi').delta > -2 && row('hitPct').delta > 0, 'what if: stats ' + ['sp', 'hitPct', 'critPct', 'hastePct', 'int', 'spi'].map((k) => row(k).delta.toFixed(1)));
+  ok(q.rows.filter((x) => x.group === 'builds').length === 4 && !row('demo_pact_succ_sb').id && q.rows.filter((x) => x.group === 'race').length === 5, 'what if: builds and races');
+  ok(q.rows.every((x) => x.sure || /margin of error/.test(x.note)) && q.iterations >= 20 && prog[prog.length - 1] === 1 && prog.every((p, i) => i === 0 || p >= prog[i - 1]), 'what if: margin, progress');
+  console.log(`  what if: ${q.rows.length} rows, ${q.iterations} fights each of 120 s, ${secs.toFixed(1)} s`);
+  ok(secs < 22, 'what if: under about 20 s');
+  const usual = await client.whatIf({ record: rec({ dur: 40 }), character: chOf('wrack_ds'), iterations: 20 });
+  ok(!usual.rows.some((x) => x.group === 'buffs' || x.group === 'race') && usual.notes.length === 1 && usual.iterations === 20, 'what if: usual buffs, known race');
+  const same = await client.whatIf({ record: rec({ dur: 40 }), character: chOf('wrack_ds'), iterations: 20, budgetMs: 1e5 });
+  ok(JSON.stringify(same.rows) === JSON.stringify(usual.rows), 'what if: the same dice, the same numbers');
+  const capped = await client.whatIf({ record: rec({ dur: 20 }), character: C.makeCharacter({ buildKey: 'wrack_ds', race: 'orc', gear: { sp: 500, hitPct: 30, critPct: 10 } }), iterations: 20 });
+  ok(capped.rows.find((x) => x.id === 'hitPct').delta === 0 && /hit cap/.test(capped.rows.find((x) => x.id === 'hitPct').note), 'what if: at the hit cap');
+  const wj = await call({ type: 'whatIf', id: 3, job: { character: { buildKey: 'nope' } } }); ok(wj.type === 'error', 'what if: odd build');
+}
+
 console.log(`${bad ? 'FAILED' : 'OK'}: ${good} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

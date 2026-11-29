@@ -1,9 +1,13 @@
 // Runs the sim in one Web Worker: a queue, progress, cancelling, and a cache (same character + same fight length = same result).
 // Workers need http(s): from a file:// page simulate() rejects with a plain message.
-import { simCharacter, simSupported, simWhyNot } from './character.js';
+import { guessCharacter, simCharacter, simSupported, simWhyNot } from './character.js';
+import { BUFF_MAP } from './buffs.js';
 
 /** Fights per sim. 250 fights: the average is within about 0.5% (95%). */
 export const ITERATIONS = 250;
+/** Logged fights (and replays of the player's casts) per review. */
+export const REVIEW_ITERATIONS = 200;
+const WHATIF_ITERATIONS = 300;
 export const MAX_SECONDS = 1800;
 const MIN_SECONDS = 5;
 const CACHE_MAX = 200;
@@ -19,7 +23,7 @@ export function setWorkerFactory(f) { stopWorker('The sim was restarted.'); make
 
 let worker = null, nextId = 1, current = null;
 const queue = [];
-const cache = new Map();                                    // key -> Promise of a Sim
+const cache = new Map();                                    // key -> a run and its promise (Sim, Review, what-if)
 
 function abortError(text) { const e = new Error(text || 'The sim was cancelled.'); e.name = 'AbortError'; return e; }
 
@@ -90,16 +94,39 @@ export function simKey(character, dur, iterations = ITERATIONS) { return JSON.st
  * options.signal (AbortSignal) cancels; options.iterations (default 250). onProgress(0..1).
  * Rejects for fights the sim does not cover (simSupported).
  */
-export function simulate({ record, character, signal, iterations = ITERATIONS }, onProgress) {
+export function simulate({ record, character, signal, iterations = ITERATIONS } = {}, onProgress) {
+  return start({ record, character, signal, onProgress, type: 'run', count: whole(iterations, 5000, ITERATIONS), extra: null });
+}
+
+/**
+ * The sim's fights second by second, its rates, and the player's own casts played by the sim (docs/REVIEW-CONTRACT.md, W).
+ * options.signal cancels; options.iterations (default 200). onProgress(0..1). Cached per character, length and casts.
+ */
+export function review({ record, character, signal, iterations = REVIEW_ITERATIONS } = {}, onProgress) {
+  return start({ record, character, signal, onProgress, type: 'review', count: whole(iterations, 1000, REVIEW_ITERATIONS), extra: () => ({ log: replayInput(record) }) });
+}
+
+/**
+ * One change at a time, always the same dice: { base, rows: [{id, group, title, delta, err, sure, note}], iterations, seconds, notes }.
+ * Takes up to about 20 s. options.iterations: at most this many fights each (default 300; fewer when the time is up),
+ * options.budgetMs: the time. onProgress(0..1).
+ */
+export function whatIf({ record, character, signal, iterations = WHATIF_ITERATIONS, budgetMs } = {}, onProgress) {
+  const extra = Number(budgetMs) > 0 ? { budgetMs: Math.min(600000, Number(budgetMs)) } : {};
+  return start({ record, character, signal, onProgress, type: 'whatIf', count: whole(iterations, 2000, WHATIF_ITERATIONS), extra: () => extra });
+}
+
+const whole = (v, most, or) => Math.max(1, Math.min(most, Math.floor(Number(v)) || or));
+function start({ record, character, signal, onProgress, type, count, extra }) {
   if (!simSupported(record)) return Promise.reject(new Error(simWhyNot(record) || 'The sim does not cover this fight.'));
   if (!character || !character.buildKey) return Promise.reject(new Error('No build chosen.'));
   if (signal && signal.aborted) return Promise.reject(abortError());
-  const count = Math.max(1, Math.min(5000, Math.floor(Number(iterations)) || ITERATIONS));
-  const key = simKey(character, record.dur, count);
+  const more = extra ? extra() : {};
+  const key = simKey(character, record.dur, count) + (extra ? '|' + type + JSON.stringify(more) : '');
   let entry = cache.get(key);
   if (entry) { cache.delete(key); cache.set(key, entry); }  // newest last
   else {
-    entry = enqueue({ type: 'run', job: { character: simCharacter(character), dur: simSeconds(record.dur), iterations: count } });
+    entry = enqueue({ type, job: { character: simCharacter(character), dur: simSeconds(record.dur), iterations: count, ...more } });
     entry.users = 0;
     cache.set(key, entry);
     entry.promise.then(() => { entry.settled = true; }, () => { entry.settled = true; if (cache.get(key) === entry) cache.delete(key); });   // a failed run is not kept
@@ -129,6 +156,83 @@ export function simulate({ record, character, signal, iterations = ITERATIONS },
     if (signal) signal.addEventListener('abort', stop);
     mine.promise.then((sim) => { if (listen) listen(1, 1); end(ok, structuredClone(sim)); }, (err) => end(fail, err));
   });
+}
+
+// ---------- the player's casts, as the replay needs them ----------
+const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+const numOr = (v, or) => (typeof v === 'number' && Number.isFinite(v) ? v : or);
+const AREA = new Set(['hellfire', 'rainOfFire']);
+const STAYS = new Set(['corruption', 'baneOfAgony', 'baneOfDoom', 'siphonLife', 'immolate', 'curseOfElements']);
+// the spells the sim can play at a set time (the worker's own list, checked by tools/check-sim.mjs)
+export const SPELL_KEYS = new Set(['curseOfElements', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn', 'soulFire',
+  'shadowBolt', 'incinerate', 'searingPain', 'drainLife', 'drainSoul', 'wrack', 'hellfire', 'rainOfFire', 'deathCoil', 'lifeTap']);
+const RACIALS = new Set(['bloodFury', 'berserking', 'eureka']);
+const ITEMS = BUFF_MAP.filter((x) => x.kind === 'consumable' && x.seen === 'use');
+
+/**
+ * What the replay needs of a record: { casts: [[start, end, spell key, '' | 'miss' | 'kept']], racial, powerInfusion, amplifyCurse,
+ * items: {key: [t]}, used: [{name, t}], petOut, pet, sacrifice, petAway, elsewhere, reason }.
+ * 'kept': the Immolate stayed on the target after this Conflagrate. reason is not empty when there can be no replay.
+ */
+export function replayInput(record) {
+  const r = record && typeof record === 'object' ? record : {};
+  const out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: false, pet: null, sacrifice: null, petAway: 0, elsewhere: 0, reason: '' };
+  const all = arr(r.casts), done = all.filter((c) => c.status === 'done' && !c.cut && typeof c.key === 'string' && Number.isFinite(c.t));
+  if (r.noCasts === true || !all.length) { out.reason = 'The log has no casts of yours for this fight.'; return out; }
+  if (done.length > 4000) { out.reason = 'Too many casts in the log.'; return out; }
+  const place = (t) => (t && typeof t === 'object' ? t.id + ':' + t.inst : null);
+
+  // one target: the enemy most of the casts went to
+  const aimed = done.filter((c) => !c.offGcd && c.key !== 'lifeTap' && SPELL_KEYS.has(c.key)), at = new Map(), enemies = new Set();
+  for (const c of aimed) { const p = place(c.target); if (p) at.set(p, (at.get(p) || 0) + 1); }
+  const main = at.size ? [...at].sort((a, b) => b[1] - a[1])[0][0] : null;
+  for (const d of arr(r.dmg)) if (AREA.has(d.key) && (d.pet === null || d.pet === undefined) && place(d.target)) enemies.add(place(d.target));
+  const other = aimed.filter((c) => (AREA.has(c.key) ? enemies.size > 1 : place(c.target) && place(c.target) !== main)).length;
+  if (other > 0.1 * aimed.length) { out.reason = other + ' of your ' + aimed.length + ' casts were on other enemies: the sim plays one target.'; return out; }
+
+  // Conflagrate: did the Immolate stay? From the debuff's times; without them from the order of the casts
+  const immolates = arr(r.debuffs).filter((d) => d.key === 'immolate' && (!main || place(d.target) === main)).flatMap((d) => arr(d.intervals));
+  const timed = immolates.length > 0 && r.debuffsRebuilt !== true;
+  const kept = (c) => {
+    if (timed) return immolates.some((iv) => iv.start <= c.t + 0.05 && iv.end > c.t + 0.5);
+    const next = done.find((n) => n.t > c.t && (n.key === 'immolate' || n.key === 'conflagrate'));
+    return !!next && next.key === 'conflagrate';
+  };
+  for (const c of done) {
+    if (c.offGcd || !SPELL_KEYS.has(c.key)) continue;
+    const p = place(c.target);
+    if (p && p !== main && STAYS.has(c.key)) { out.elsewhere++; continue; }
+    out.casts.push([c.t, numOr(c.end, c.t), c.key, c.key === 'conflagrate' && kept(c) ? 'kept' : c.missed === true ? 'miss' : '']);
+  }
+
+  // cooldowns, potions, trinkets
+  const starts = (test) => arr(r.buffs).filter(test).flatMap((b) => arr(b.intervals)).map((iv) => numOr(iv.start, NaN)).filter(Number.isFinite);
+  const pressed = (test) => done.filter((c) => test(c.key)).map((c) => c.t);
+  out.racial = pressed((k) => RACIALS.has(k));
+  if (!out.racial.length) out.racial = starts((b) => RACIALS.has(b.key));
+  out.amplifyCurse = pressed((k) => k === 'amplifyCurse');
+  if (!out.amplifyCurse.length) out.amplifyCurse = starts((b) => b.key === 'amplifyCurse');
+  out.powerInfusion = starts((b) => b.id === 10060 || b.name === 'Power Infusion');
+  for (const x of ITEMS) {
+    const is = (e) => x.ids.includes(e.id);
+    let t = all.filter((c) => is(c) && c.status !== 'stopped').map((c) => numOr(c.end, c.t));
+    if (!t.length) t = arr(r.used).filter(is).map((u) => u.t);
+    if (!t.length && x.engineering) t = arr(r.dmg).filter((d) => is(d) && !d.tick).map((d) => d.t).filter((v, i, l) => i === 0 || v - l[i - 1] > 0.5);
+    t = t.filter(Number.isFinite).slice(0, 60);
+    if (t.length) out.items[x.key] = t;
+  }
+  out.used = arr(r.used).filter((u) => typeof u.name === 'string' && Number.isFinite(u.t)).slice(0, 200).map((u) => ({ name: u.name.slice(0, 80), t: u.t }));
+
+  // the demon
+  const rows = r.totals && r.totals.byKey && typeof r.totals.byKey === 'object' ? r.totals.byKey : {};
+  const dealt = (k) => (Object.hasOwn(rows, k) && rows[k] ? numOr(rows[k].dmg, 0) : 0);
+  const pet = Math.max(numOr(r.totals && r.totals.pet, 0), dealt('petMelee') + dealt('firebolt') + dealt('lashOfPain') + dealt('petOther'));
+  out.petOut = pet > 0.01 * Math.max(1, numOr(r.totals && r.totals.damage, 0));
+  const who = guessCharacter(r);
+  out.pet = out.petOut && typeof who.pet === 'string' ? who.pet : null;
+  out.sacrifice = typeof who.sacrifice === 'string' ? who.sacrifice : null;
+  if (r.petHits && typeof r.petHits === 'object') out.petAway = arr(r.petHits.gaps).reduce((n, g) => n + Math.max(0, numOr(g.to, 0) - numOr(g.from, 0)), 0);
+  return out;
 }
 
 /** Worn items -> the sim's gear values ({ok, gear, known, unknown, slots, enchants, ...}); for showing what was read. */

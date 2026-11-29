@@ -1,4 +1,4 @@
-// Building blocks of the page: small DOM helpers and the parts of the result (report head, raid, fight, character).
+// Building blocks of the page: small DOM helpers and the parts of the result (report head, raid table, character).
 // Everything from a log goes in as a text node. No HTML strings anywhere.
 import { BUILDS, RACES, GEAR_MODES, BUFF_MODES, GEAR_STATS, TALENTS, makeCharacter, talentSplit } from './character.js';
 
@@ -29,7 +29,7 @@ export function num(x, digits) {
   return x.toLocaleString('en-US', { minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0 });
 }
 export function pctText(x) { return typeof x === 'number' && isFinite(x) ? Math.round(x) + '%' : ''; }
-function dpsText(x) { return num(x, Math.abs(x) < 100 ? 1 : 0); }
+export function dpsText(x) { return num(x, Math.abs(x) < 100 ? 1 : 0); }
 
 // The log's own name first: Classic has other names for some spells.
 export function spellName(key, name, spells) {
@@ -47,7 +47,7 @@ export function icon(key, spells) {
   return typeof src === 'string' && /^data:image\//.test(src) ? el('img', { className: 'icon', src: src, alt: '' }) : null;
 }
 
-function resultTag(f) {
+export function resultTag(f) {
   if (f.encounterID === 0) return el('span', { className: 'tag part' }, 'Other');
   if (f.kill) return el('span', { className: 'tag kill' }, 'Kill');
   const left = typeof f.bossPct === 'number' && isFinite(f.bossPct) ? ' at ' + Math.round(f.bossPct) + '%' : '';
@@ -110,12 +110,11 @@ export function gameName(game) {
   return { forever: 'WoW: Forever', vanilla: 'Classic Era', classic: 'Classic', fresh: 'Classic Fresh', sod: 'Season of Discovery', retail: 'Retail' }[game] || (game ? 'Other game version' : '');
 }
 
-// --- A whole raid -------------------------------------------------------------
+// --- A whole raid: the table of its fights ---------------------------------------
 // list: [{ record, ev, simState:'none'|'wait'|'done'|'failed' }], sum = evaluateRaid's result
 export function raidView(list, sum, current, onPick) {
   const frag = document.createDocumentFragment();
   const withSim = list.some(function (x) { return x.simState !== 'none'; });
-  frag.append(el('h2', { id: 'raidTitle' }, 'All fights'));
   const head = el('tr', null, th('Boss'), th('Result'), th('Time', true), th('DPS', true), withSim ? th('Sim', true) : null, withSim ? th('% of sim', true) : null,
     withSim ? th('Biggest cost') : null);
   const body = el('tbody');
@@ -140,132 +139,12 @@ export function raidView(list, sum, current, onPick) {
     withSim ? td(ready ? num(sims) : '…') : null, withSim ? td(ready ? pctText(sum.avgPct) || '-' : '…') : null, withSim ? el('td') : null));
   frag.append(el('div', { className: 'scroll' }, el('table', null, el('thead', null, head), body, foot)));
   frag.append(el('p', { className: 'hint' }, 'Click a fight for its details. Averages count longer fights more.' + (withSim && ready && sum.avgOf ? ' The average % of the sim is over the ' + sum.avgOf + '.' : '')));
-  const rep = el('div', { className: 'repeat' }, el('h3', null, 'What repeats'));
-  if (sum.repeated && sum.repeated.length) {
-    const ul = el('ul', { className: 'notes' });
-    sum.repeated.forEach(function (c) {
-      ul.append(el('li', null, c.title + ': in ' + c.count + ' of ' + list.length + ' fights' + (c.avgDps > 0 ? ', about ' + dpsText(c.avgDps) + ' DPS each time' : '')));
-    });
-    rep.append(ul);
-  } else rep.append(el('p', { className: 'hint' }, ready ? 'Nothing shows up in several fights.' : 'Comes with the comparison.'));
-  frag.append(rep);
   return frag;
 }
 
-function th(text, right) { return el('th', { scope: 'col', className: right ? 'num' : null }, text); }
-function td(text, cls) { return el('td', { className: 'num' + (cls ? ' ' + cls : '') }, text); }
+export function th(text, right) { return el('th', { scope: 'col', className: right ? 'num' : null }, text); }
+export function td(text, cls) { return el('td', { className: 'num' + (cls ? ' ' + cls : '') }, text); }
 function simCell(x, text) { return x.simState === 'wait' && !x.sim ? td('…', 'wait') : td(text || '-'); }
-
-// --- One fight --------------------------------------------------------------------
-// x: { record, ev, simState, simText }, o: { spells, timeline (element) }   returns { root, update(), say() }; update keeps the timeline, say is the sim's line only
-export function fightView(x, o) {
-  const r = x.record, root = document.createDocumentFragment(), compared = x.simState !== 'none';
-  const head = el('div', { className: 'panel' }), middle = el('div', { className: compared ? 'two' : null }), spells = el('div', { className: 'panel' }), notes = el('div', { className: 'panel' });
-  const status = el('p', { className: 'hint simline' }), tiles = el('div', { className: 'tiles' });
-  head.append(el('div', { className: 'fighthead' }, el('h2', { id: 'fightTitle', tabIndex: -1 }, r.name), ' ', resultTag(r),
-    ' ', el('span', { className: 'hint' }, r.player && r.player.name ? r.player.name : '')), tiles);
-  if (compared || x.simText) head.append(status);
-  const isCastNote = function (n) { return /^This log holds no casts/.test(n); };          // said at the top instead of in the notes
-  if (r.noCasts) head.append(el('p', { className: 'notice castnote' }, (x.ev.notes || []).find(isCastNote) || 'This log holds no casts for this fight, so your casting cannot be judged.'));
-  root.append(head, middle, el('div', { className: 'panel' }, el('h2', null, 'Timeline'), o.timeline), spells, notes);
-
-  function say() { if (status.textContent !== simLine(x)) status.textContent = simLine(x); }
-  function update() {
-    const ev = x.ev, done = compared && !!x.sim, soon = x.simState === 'wait' ? '…' : '-';
-    tiles.replaceChildren(tile(num(ev.dps), 'DPS, pet included', true));
-    if (compared) {
-      tiles.append(tile(done && pctText(ev.pct) || soon, 'of the sim' + (done && ev.simDps > 0 ? ' (' + num(ev.simDps) + ' DPS)' : '')));
-      tiles.append(tile(done && pctText(ev.better) || soon, 'of the sim fights beaten'));
-    }
-    tiles.append(tile(clock(r.dur), r.kill ? 'until the kill' : r.encounterID > 0 ? 'until the wipe' : 'long'));
-    say();
-
-    middle.replaceChildren();
-    if (compared) middle.append(el('div', { className: 'panel' }, el('h2', null, 'What it cost you'), costList(x)));
-    middle.append(el('div', { className: 'panel' }, el('h2', null, 'The fight in numbers'), factTable(ev, done)));
-    spells.replaceChildren(el('h2', null, 'Spells'), spellTable(x, o.spells, done));
-
-    const ul = el('ul', { className: 'notes' });
-    const list = (ev.notes || []).filter(function (n) { return !(r.noCasts && isCastNote(n)); });
-    list.forEach(function (n) { ul.append(el('li', null, String(n))); });
-    notes.hidden = !list.length;
-    notes.replaceChildren(el('h2', null, 'Notes'), ul);
-  }
-  update();
-  return { root: root, update: update, say: say };
-}
-
-function simLine(x) {
-  if (x.simState === 'wait') return x.simText || 'Simulating this fight…';
-  if (x.simState === 'none') return x.simText || '';
-  if (x.simState === 'failed') return x.simText || 'The sim could not run for this fight. The numbers from the log are complete.';
-  return 'The sim fights one target for the same time without moving, with the character below' + simBuffText(x.sim) + '. It is an estimate of what was possible, not a promise.';
-}
-
-// " and the buffs of your log (A, B and 9 more)"
-function simBuffText(sim) {
-  if (!sim || !sim.buffMode) return '';
-  const used = sim.buffsUsed || [], first = used.slice(0, 4), more = used.length - first.length;
-  const names = !used.length ? ': none' : ' (' + first.join(', ') + (more > 0 ? ' and ' + more + ' more' : '') + ')';
-  return (sim.buffMode === 'log' ? ' and with the buffs of your log' : ' and with its usual raid buffs and consumables') + names;
-}
-
-function tile(value, label, main) { return el('div', { className: 'tile' + (main ? ' main' : '') }, el('b', null, value), el('span', null, label)); }
-
-function costList(x) {
-  const costs = x.ev.costs || [];
-  if (!costs.length) return el('p', { className: 'hint' }, x.simState === 'wait' ? 'Comes with the comparison.' : x.simState === 'failed' ? 'Needs the comparison with the sim.' : (x.ev.judged && x.ev.dotsJudged ? 'Nothing stands out. ' : '') + (x.ev.costNote || ''));
-  const max = costs.reduce(function (a, c) { return Math.max(a, c.dps || 0); }, 0) || 1, ul = el('ul', { className: 'costs' });
-  costs.forEach(function (c) {
-    const li = el('li', { className: 'cost' }, el('div', { className: 'line' }, el('b', null, c.title), el('span', null, c.dps > 0 ? 'about ' + dpsText(c.dps) + ' DPS' : '')));
-    if (c.dps > 0) li.append(hbar(c.dps / max));
-    if (c.detail) li.append(el('p', null, c.detail));
-    ul.append(li);
-  });
-  const box = el('div', null, ul);
-  if (x.ev.costNote) box.append(el('p', { className: 'hint' }, x.ev.costNote));
-  return box;
-}
-
-function hbar(share) {
-  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  const set = function (n, a) { for (const k in a) n.setAttribute(k, a[k]); return n; };
-  set(svg, { class: 'bar', 'aria-hidden': 'true', focusable: 'false' });
-  svg.append(set(document.createElementNS(NS, 'rect'), { class: 'track', x: 0, y: 0, width: '100%', height: 8, rx: 4 }),
-    set(document.createElementNS(NS, 'rect'), { class: 'fill', x: 0, y: 0, width: Math.max(1, Math.round(share * 1000) / 10) + '%', height: 8, rx: 4 }));
-  return svg;
-}
-
-function cell(v) { return v == null || v === '' ? '-' : typeof v === 'number' ? num(v, v % 1 ? 1 : 0) : String(v); }
-
-function factTable(ev, withSim) {
-  const facts = ev.facts || [], body = el('tbody');
-  facts.forEach(function (f) {
-    const you = td(cell(f.you), f.warn ? 'warn' : '');
-    if (f.warn) you.append(' ', el('span', { className: 'warnmark', title: typeof f.warn === 'string' ? f.warn : 'Worth a look', role: 'img', ariaLabel: 'Worth a look' }, '▲'));
-    const label = el('th', { scope: 'row' }, f.label);
-    if (typeof f.warn === 'string') label.append(el('p', { className: 'hint' }, f.warn));
-    body.append(el('tr', null, label, you, withSim ? td(cell(f.sim)) : null));
-  });
-  return el('div', { className: 'scroll' }, el('table', null, el('thead', null, el('tr', null, th(''), th('You', true), withSim ? th('Sim', true) : null)), body));
-}
-
-function spellTable(x, spells, withSim) {
-  const ev = x.ev, by = (x.record.totals && x.record.totals.byKey) || {}, simNames = (x.sim && x.sim.names) || {}, list = ev.spells || [], body = el('tbody');
-  list.forEach(function (p) {
-    const behind = withSim && p.behind ? ' behind' : '';
-    body.append(el('tr', null, el('th', { scope: 'row' }, icon(p.key, spells), spellName(p.key, (by[p.key] && by[p.key].name) || simNames[p.key] || p.name, spells)),
-      td(cell(p.casts), behind), withSim ? td(cell(roundCasts(p.simCasts))) : null, td(p.dmg > 0 ? num(p.dmg) : '-', behind), withSim ? td(p.simDmg == null ? '-' : num(p.simDmg)) : null,
-      td(p.dmg > 0 ? shareText(p.share) : '-')));
-  });
-  if (!list.length) return el('p', { className: 'hint' }, 'No damage in this fight.');
-  const box = el('div', null, el('div', { className: 'scroll' }, el('table', null, el('thead', null, el('tr', null, th('Spell'), th('Casts', true), withSim ? th('Sim', true) : null,
-    th('Damage', true), withSim ? th('Sim', true) : null, th('Share', true))), body)));
-  if (withSim && list.some(function (p) { return p.behind; })) box.append(el('p', { className: 'hint' }, 'Orange: clearly behind the sim.'));
-  return box;
-}
-function roundCasts(x) { return typeof x === 'number' ? Math.round(x * 10) / 10 : x; }
-function shareText(x) { return typeof x === 'number' && isFinite(x) ? (x <= 1 ? Math.round(x * 1000) / 10 : Math.round(x * 10) / 10) + '%' : ''; }
 
 // --- Your character ------------------------------------------------------------------
 const STAT_NAMES = { sp: 'Spell power', shadowSp: 'Shadow power', fireSp: 'Fire power', hitPct: 'Hit %', critPct: 'Crit %', hastePct: 'Haste %', pierce: 'Spell Pierce', spellPen: 'Spell penetration',
