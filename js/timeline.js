@@ -410,12 +410,14 @@ export function makeTimeline(o) {
   zoomOut.addEventListener('click', function () { setZoom(zoom / 1.7); });
   fit.addEventListener('click', function () { setZoom(1); });
 
-  let lastWidth = -1;
+  let lastWidth = -1, auto = 0;
   const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(function () {
     if (!scroll.clientWidth || Math.abs(scroll.clientWidth - lastWidth) < 2) return;      // 0: not on the page right now
     lastWidth = scroll.clientWidth;
     // A long fight on a small screen starts zoomed in enough to read the casts.
-    if (zoom === 1 && room() / (t1 - t0) < 2.2) zoom = 4 / (room() / (t1 - t0));
+    if (auto && zoom === auto) zoom = 1;                                                 // the window may be wider now
+    auto = 0;
+    if (zoom === 1 && room() / (t1 - t0) < 2.2) zoom = auto = 4 / (room() / (t1 - t0));
     draw();
   }) : null;
   if (watch) watch.observe(scroll);

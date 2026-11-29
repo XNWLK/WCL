@@ -64,7 +64,8 @@ function place(tip, px, py) {
  *   band:{name, cls, points:[[t, lo, hi]]}|null, windows:[{from, to, label}], windowName, marks:[{t, v, name, label, cls}], dur, max, fmt(v), height }
  */
 export function lineChart(o) {
-  const id = 'ch' + (++serial), fmt = o.fmt || compact, height = o.height || 220;
+  const id = 'ch' + (++serial), fmt = o.fmt || compact, base = o.height || 220;
+  let height = base;
   const series = o.series.map(function (x) {
     return { name: x.name, cls: x.cls, points: (x.points || []).filter(function (p) { return fin(p[0]) && fin(p[1]); }) };
   }).filter(function (x) { return x.points.length > 1; });
@@ -102,6 +103,8 @@ export function lineChart(o) {
 
   function draw(w) {
     W = w; at = null;
+    height = Math.round(Math.max(base, Math.min(base * 2, w * 0.22, innerHeight * 0.5)));   // a wider chart is taller too
+    plot.style.height = height + 'px';
     const svg = s('svg', { width: W, height: height, viewBox: '0 0 ' + W + ' ' + height, 'aria-hidden': 'true', focusable: 'false' });
     ys.forEach(function (v) {
       s('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: v === 0 ? 'base' : 'grid' }, svg);

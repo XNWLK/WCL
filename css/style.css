@@ -73,7 +73,9 @@
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--body); overflow-wrap: anywhere;
   background-image: radial-gradient(1200px 500px at 50% -10%, var(--glow) 0%, transparent 70%); background-repeat: no-repeat; }
-main { max-width: 1080px; margin: 0 auto; padding: 48px 16px 40px; }
+/* as wide as the window; only running text keeps a readable line length */
+main { margin: 0; padding: 48px clamp(16px, 2.4vw, 56px) 40px; }
+.hint, .notes li, .focus p, .cost p, .bnote { max-width: 150ch; }
 a { color: var(--fel); }
 a:hover { color: var(--gold); }
 code { font: 13px ui-monospace, Consolas, monospace; background: var(--sunk); padding: 1px 4px; border-radius: 4px; }
@@ -375,6 +377,20 @@ details .fields { margin-top: 8px; }
 footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); font-size: 13px; }
 footer a { color: var(--gold-dim); }
 footer a:hover { color: var(--gold); }
+
+#character { container: character / inline-size; }
+@container character (max-width: 640px) {
+  .talents { grid-template-columns: minmax(0, 1fr); }
+}
+/* Wide windows: your character stands beside the fights and stays in sight */
+@media (min-width: 1500px) {
+  #result:has(> #character:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 23vw, 560px); column-gap: 14px; align-items: start; }
+  #result:has(> #character:not([hidden])) > * { grid-column: 1; min-width: 0; }
+  #result:has(> #character:not([hidden])) > #character { grid-column: 2; grid-row: 1 / span 12; position: sticky; top: 14px; max-height: calc(100vh - 28px); overflow-y: auto; }
+}
+@media (min-width: 2300px) {
+  body { font-size: 16px; }
+}
 
 @media (max-width: 760px) {
   main { padding-top: 32px; }
