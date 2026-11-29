@@ -1,0 +1,363 @@
+// The fight as a timeline: casts (stopped ones and gaps marked), own debuffs on each target, mana, and on request one
+// simulated fight. Hover, touch and the arrow keys show the details of one mark. All text goes in as text nodes.
+import { el, clock, num, spellName } from './ui.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+const GAP_MIN = 0.5;          // seconds without a cast before a gap is marked
+const LANE = 34, SMALL = 18, MANA = 56, RULER = 22, GAP = 6;
+let serial = 0;
+
+function s(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+
+function groupOf(key, spells) {
+  const sp = key && spells[key];
+  if (!sp) return 'other';
+  if (sp.kind === 'utility' || sp.kind === 'curse') return 'support';
+  const school = String(sp.school || '').toLowerCase();
+  return school === 'fire' ? 'fire' : school === 'shadow' ? 'shadow' : 'other';
+}
+
+function initials(name) {
+  const w = String(name).split(/\s+/).filter(function (x) { return /^[A-Z0-9]/.test(x); });
+  return (w.length > 1 ? w.map(function (x) { return x[0]; }).join('') : String(name).slice(0, 3)).slice(0, 4);
+}
+
+function sec(x) { return (Math.round(x * 10) / 10).toFixed(1) + ' s'; }
+
+// Times without any cast or global cooldown running, between the first cast and the end, outside of deaths.
+export function gapsOf(record, gcd, spells) {
+  const busy = [];
+  (record.casts || []).forEach(function (c) {
+    const own = !!(c.key && spells[c.key]), long = (c.end || c.t) - c.t > 0.05;
+    if (c.offGcd || (own && spells[c.key].offGcd) || (!own && !long && !c.channel)) return;   // a trinket or potion is on no global cooldown
+    busy.push([c.t, Math.max(c.end || c.t, c.status === 'stopped' ? c.t : c.t + gcd)]);
+  });
+  (record.deaths || []).forEach(function (d) { busy.push([d.t, d.until == null ? record.dur : d.until]); });
+  busy.sort(function (a, b) { return a[0] - b[0]; });
+  const gaps = [];
+  let at = 0;
+  busy.forEach(function (b) {
+    if (b[0] - at >= GAP_MIN) gaps.push({ t: at, end: b[0] });
+    at = Math.max(at, b[1]);
+  });
+  if (record.dur - at >= GAP_MIN) gaps.push({ t: at, end: record.dur });
+  return gaps;
+}
+
+function castLane(record, spells, gcd) {
+  const items = [];
+  (record.casts || []).forEach(function (c) {
+    const name = spellName(c.key, c.name, spells), stopped = c.status === 'stopped', lines = [];
+    const long = (c.end || c.t) - c.t;
+    if (stopped) lines.push({ text: 'Stopped after ' + sec(long), warn: true });
+    else if (long > 0.05) lines.push({ text: (c.channel ? 'Channeled ' : 'Cast time ') + sec(long) });
+    else lines.push({ text: 'Instant' });
+    if (c.missed) lines.push({ text: 'Missed or resisted', warn: true });
+    if (c.target && c.target.name) lines.push({ text: 'On ' + c.target.name });
+    const m = typeof c.mana === 'number' ? c.mana : null;
+    if (m != null) lines.push({ text: num(m) + ' mana' });
+    items.push({ t: c.t, end: Math.max(c.end || c.t, c.t), key: c.key, cls: groupOf(c.key, spells), title: name, lines: lines, stopped: stopped,
+      icon: c.key && spells[c.key] && spells[c.key].icon, instant: long <= 0.05 });
+  });
+  gapsOf(record, gcd, spells).forEach(function (g) {
+    items.push({ t: g.t, end: g.end, gap: true, title: 'Nothing cast', lines: [{ text: 'For ' + sec(g.end - g.t), warn: true }] });
+  });
+  (record.deaths || []).forEach(function (d) {
+    const until = d.until == null ? record.dur : d.until;
+    items.push({ t: d.t, end: until, dead: true, title: 'Dead', lines: [{ text: 'For ' + sec(until - d.t), warn: true }] });
+  });
+  items.sort(function (a, b) { return a.t - b.t || a.end - b.end; });
+  return { name: 'Your casts', h: LANE, items: items, kind: 'cast' };
+}
+
+function debuffLanes(record, spells) {
+  const all = (record.debuffs || []).filter(function (d) { return d.intervals && d.intervals.length; });
+  const many = {};
+  all.forEach(function (d) { many[d.key || d.name] = (many[d.key || d.name] || 0) + 1; });
+  const total = function (d) { return d.intervals.reduce(function (a, i) { return a + Math.max(0, i.end - i.start); }, 0); };
+  const list = all.slice().sort(function (a, b) { return total(b) - total(a); });
+  const shown = list.slice(0, 14);                       // adds can make very many; the longest ones are drawn
+  const lanes = shown.map(function (d) {
+    const name = spellName(d.key, d.name, spells), target = d.target && d.target.name ? d.target.name : '';
+    const label = many[d.key || d.name] > 1 && target ? name + ' (' + target + ')' : name;
+    return { name: label, h: SMALL, kind: 'debuff', items: d.intervals.map(function (i) {
+      const lines = [{ text: 'Up for ' + sec(i.end - i.start) }], again = Math.max(0, (i.applied || []).length - 1);
+      if (again) lines.push({ text: 'Cast again ' + again + (again === 1 ? ' time' : ' times') + ' while up' });
+      if (target) lines.push({ text: 'On ' + target });
+      return { t: i.start, end: i.end, cls: groupOf(d.key, spells), title: name, lines: lines, applied: i.applied || [] };
+    }) };
+  });
+  return { lanes: lanes, more: list.length - shown.length };
+}
+
+function simLane(sim, spells) {
+  return { name: 'One sim fight', h: LANE, kind: 'cast', sim: true, items: (sim.sample || []).map(function (c) {
+    const end = Math.max(c.end || c.t, c.t), long = end - c.t;
+    return { t: c.t, end: end, key: c.key, cls: groupOf(c.key, spells), title: spellName(c.key, sim.names && sim.names[c.key], spells), instant: long <= 0.05,
+      icon: spells[c.key] && spells[c.key].icon, lines: [{ text: long > 0.05 ? 'Cast time ' + sec(long) : 'Instant' }, { text: 'Simulated' }] };
+  }) };
+}
+
+function manaLane(record) {
+  const pts = (record.mana || []).filter(function (p) { return typeof p.mana === 'number' && isFinite(p.mana); });
+  if (pts.length < 2) return null;
+  const max = pts.reduce(function (a, p) { return Math.max(a, p.max || 0, p.mana); }, 1);
+  return { name: 'Mana', h: MANA, kind: 'mana', max: max, items: pts.map(function (p) {
+    return { t: p.t, end: p.t, mana: p.mana, title: num(p.mana) + ' mana', lines: [{ text: Math.round(100 * p.mana / max) + '% of ' + num(max) }] };
+  }) };
+}
+
+// o: { record, sim (or null), spells }   returns an element with setSim(sim)
+export function makeTimeline(o) {
+  const record = o.record, spells = o.spells || {}, id = 'tl' + (++serial);
+  const gcd = (o.sim && o.sim.gcd) || 1.5;
+  let casts = castLane(record, spells, gcd);
+  const debuffs = debuffLanes(record, spells), mana = manaLane(record);
+  let simul = null, list = null;
+  const t0 = Math.min(0, Math.max(-6, casts.items.reduce(function (a, c) { return Math.min(a, c.t); }, 0)));
+  const t1 = Math.max(record.dur || 1, 1);
+
+  const root = el('div');
+  const bar = el('div', { className: 'tl-bar' });
+  const zoomOut = el('button', { type: 'button', ariaLabel: 'Zoom out' }, '−'), zoomIn = el('button', { type: 'button', ariaLabel: 'Zoom in' }, '+');
+  const fit = el('button', { type: 'button' }, 'Fit');
+  bar.append(el('span', { className: 'tl-group' }, zoomOut, zoomIn, fit));
+  const box = el('input', { type: 'checkbox' }), boxLabel = el('label', { className: 'check', hidden: true }, box, 'Show one simulated fight');
+  box.addEventListener('change', draw);
+  bar.append(boxLabel);
+  const names = el('div', { className: 'tl-names', ariaHidden: 'true' });
+  const scroll = el('div', { className: 'tl-scroll', tabIndex: 0, role: 'group', ariaLabel: 'Timeline of the fight' });
+  scroll.setAttribute('aria-describedby', id + 'h');
+  const help = el('p', { className: 'hint', id: id + 'h' }, 'Point at a mark or tap it for details. With the keyboard: left and right go from mark to mark, up and down change the row.');
+  const say = el('div', { className: 'sr', ariaLive: 'polite' });
+  const tip = el('div', { className: 'tip', hidden: true });
+  tip.setAttribute('aria-hidden', 'true');
+  const frame = el('div', { className: 'tl' }, names, scroll);
+  root.append(bar, frame, legend(!!mana), help, say, tip);
+  if (debuffs.more > 0) root.append(el('p', { className: 'hint' }, debuffs.more + ' shorter debuffs are not drawn.'));
+  list = castTable(casts.items);
+  root.append(list);
+
+  let zoom = 1, lanes = [], pps = 4, cursor = null, pick = null, sel = null;
+
+  function x(t) { return (t - t0) * pps; }
+  function room() { return Math.max(200, scroll.clientWidth || 600); }
+
+  function draw() {
+    sel = null; hide();
+    lanes = [casts].concat(simul && box.checked ? [simul] : [], debuffs.lanes, mana ? [mana] : []);
+    pps = Math.min(90, room() / (t1 - t0) * zoom);
+    const width = Math.max(1, Math.floor((t1 - t0) * pps));
+    let y = RULER;
+    lanes.forEach(function (l) { l.y = y; y += l.h + GAP; });
+    const height = y + 2;
+    const svg = s('svg', { width: width, height: height, viewBox: '0 0 ' + width + ' ' + height, 'aria-hidden': 'true', focusable: 'false' });
+
+    const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find(function (st) { return st * pps >= 56; }) || 600;
+    for (let t = 0; t <= t1; t += step) {
+      s('line', { x1: x(t), x2: x(t), y1: RULER - 4, y2: height, class: 'grid' }, svg);
+      const last = x(t) > width - 30;
+      s('text', { x: x(t) + (last ? -3 : 3), y: 13, class: 'axis', 'text-anchor': last ? 'end' : 'start' }, svg).textContent = clock(t);
+    }
+    (record.deaths || []).forEach(function (d) {
+      const until = d.until == null ? t1 : d.until;
+      s('rect', { x: x(d.t), y: RULER, width: Math.max(2, x(until) - x(d.t)), height: height - RULER, class: 'deadmark' }, svg);
+    });
+    lanes.forEach(function (l, i) {
+      if (i) s('line', { x1: 0, x2: width, y1: l.y - GAP / 2, y2: l.y - GAP / 2, class: 'rule' }, svg);
+      if (l.kind === 'mana') drawMana(svg, l); else l.items.forEach(function (it) { drawItem(svg, l, it); });
+    });
+    cursor = s('line', { x1: 0, x2: 0, y1: RULER, y2: height, class: 'cursor', visibility: 'hidden' }, svg);
+    pick = s('rect', { x: 0, y: 0, width: 0, height: 0, rx: 4, class: 'pick', visibility: 'hidden' }, svg);
+
+    names.textContent = '';
+    const space = el('div'); space.style.height = RULER - GAP / 2 + 'px'; names.append(space);
+    lanes.forEach(function (l) {
+      const n = el('div', { title: l.name }, el('span', null, l.name));
+      n.style.height = l.h + GAP + 'px';
+      names.append(n);
+    });
+    scroll.replaceChildren(svg);
+    zoomOut.disabled = zoom <= 1; zoomIn.disabled = pps >= 90;
+  }
+
+  function drawItem(svg, l, it) {
+    const x0 = x(Math.max(t0, it.t)), w = Math.max(it.instant ? Math.min(6, Math.max(3, pps)) : 2, x(Math.min(t1, it.end)) - x0);
+    if (it.dead) return;
+    if (it.gap) { s('rect', { x: x0, y: l.y, width: w, height: l.h, class: 'gapmark' }, svg); return; }
+    const inner = Math.max(1, w > 4 ? w - 2 : w);                      // a little air between neighbours
+    if (it.stopped) {
+      s('rect', { x: x0 + 0.75, y: l.y + 5, width: Math.max(2, inner - 1.5), height: l.h - 10, rx: 3, class: 'stopped' }, svg);
+      return;
+    }
+    s('rect', { x: x0, y: l.y + (l.kind === 'cast' ? 2 : 1), width: inner, height: l.h - (l.kind === 'cast' ? 4 : 2), rx: Math.min(3, inner / 2), class: 'c-' + it.cls + (l.sim ? ' sim' : '') }, svg);
+    if (l.kind === 'cast' && inner >= 22) {
+      if (typeof it.icon === 'string' && /^data:image\//.test(it.icon)) s('image', { href: it.icon, x: x0 + (inner - 18) / 2, y: l.y + (l.h - 18) / 2, width: 18, height: 18 }, svg);
+      else s('text', { x: x0 + inner / 2, y: l.y + l.h / 2 + 3.5, class: 'short' }, svg).textContent = initials(it.title);
+    }
+    (it.applied || []).slice(1).forEach(function (t) {
+      s('line', { x1: x(t), x2: x(t), y1: l.y + 1, y2: l.y + l.h - 1, class: 'tickmark' }, svg);
+    });
+  }
+
+  function drawMana(svg, l) {
+    const py = function (m) { return l.y + 3 + (l.h - 6) * (1 - m / l.max); };
+    const pts = l.items.map(function (p) { return x(Math.max(t0, p.t)).toFixed(1) + ' ' + py(p.mana).toFixed(1); });
+    const first = x(Math.max(t0, l.items[0].t)), last = x(l.items[l.items.length - 1].t);
+    s('path', { d: 'M' + first + ' ' + (l.y + l.h) + ' L' + pts.join(' L') + ' L' + last + ' ' + (l.y + l.h) + ' Z', class: 'mana-area' }, svg);
+    s('path', { d: 'M' + pts.join(' L'), class: 'mana-line' }, svg);
+  }
+
+  // The comparison comes later than the log: the sim's fight and its global cooldown (gaps) are added then.
+  root.setSim = function (sim) {
+    simul = sim && sim.sample && sim.sample.length ? simLane(sim, spells) : null;
+    boxLabel.hidden = !simul;
+    casts = castLane(record, spells, (sim && sim.gcd) || 1.5);
+    const fresh = castTable(casts.items);
+    list.replaceWith(fresh); list = fresh;
+    draw();
+  };
+
+  // The mark of a lane closest to a time: the one covering it (casts before gaps), else the nearest within reach.
+  function nearest(l, t) {
+    let best = -1, bestD = l.kind === 'mana' ? Infinity : Math.max(0.4, 12 / pps);
+    l.items.forEach(function (it, i) {
+      const d = t < it.t ? it.t - t : t > it.end ? t - it.end : 0;
+      const better = d < bestD || (d === bestD && best >= 0 && (l.items[best].gap || l.items[best].dead) && !it.gap && !it.dead) || (d === 0 && best >= 0 && d === bestD && it.t > l.items[best].t);
+      if (better) { best = i; bestD = d; }
+    });
+    return best;
+  }
+
+  function show(laneIdx, i, at, speak) {
+    const l = lanes[laneIdx], it = l && l.items[i];
+    if (!it) { hide(); return; }
+    sel = { lane: laneIdx, i: i };
+    const x0 = x(Math.max(t0, it.t)), x1 = Math.max(x0 + 4, x(Math.min(t1, it.end)));
+    cursor.setAttribute('x1', x0); cursor.setAttribute('x2', x0); cursor.setAttribute('visibility', 'visible');
+    pick.setAttribute('x', x0 - 2); pick.setAttribute('width', x1 - x0 + 4); pick.setAttribute('y', l.y - 1); pick.setAttribute('height', l.h + 2);
+    pick.setAttribute('visibility', l.kind === 'mana' ? 'hidden' : 'visible');
+    const when = clock(it.t, true) + (it.end - it.t > 0.05 ? ' to ' + clock(it.end, true) : '');
+    tip.textContent = '';
+    tip.append(el('b', null, it.title), el('span', null, when + (l.sim ? ', ' + l.name : '')));
+    it.lines.forEach(function (ln) { tip.append(el('span', ln.warn ? { className: 'warntext' } : null, ln.text)); });
+    tip.hidden = false;
+    const box = scroll.getBoundingClientRect();
+    const px = at ? at.x : Math.min(box.right - 10, Math.max(box.left + 10, box.left + x0 - scroll.scrollLeft)), py = at ? at.y : box.top + l.y;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.round(Math.max(12, Math.min(innerWidth - w - 12, px + 14))) + 'px';
+    tip.style.top = Math.round(py - h - 12 > 8 ? py - h - 12 : Math.min(innerHeight - h - 8, py + 22)) + 'px';
+    if (speak) say.textContent = l.name + ': ' + it.title + ', ' + when + '. ' + it.lines.map(function (ln) { return ln.text; }).join('. ');
+  }
+
+  function hide() {
+    tip.hidden = true;
+    if (cursor) { cursor.setAttribute('visibility', 'hidden'); pick.setAttribute('visibility', 'hidden'); }
+  }
+
+  function atPointer(e) {
+    const box = scroll.getBoundingClientRect(), px = e.clientX - box.left + scroll.scrollLeft, py = e.clientY - box.top;
+    let k = -1;
+    lanes.forEach(function (l, i) { if (py >= l.y - GAP / 2 && py <= l.y + l.h + GAP / 2) k = i; });
+    if (k < 0) { hide(); return; }
+    const i = nearest(lanes[k], t0 + px / pps);
+    if (i < 0) hide(); else show(k, i, { x: e.clientX, y: e.clientY });
+  }
+
+  scroll.addEventListener('pointermove', function (e) { if (e.pointerType !== 'touch') atPointer(e); });
+  scroll.addEventListener('pointerleave', function (e) { if (e.pointerType !== 'touch') hide(); });
+  scroll.addEventListener('click', atPointer);                                     // a tap; a swipe only scrolls
+  scroll.addEventListener('scroll', function () { if (document.activeElement !== scroll) hide(); });
+  scroll.addEventListener('blur', hide);
+  scroll.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    let lane = sel ? sel.lane : 0, i = sel ? sel.i : -1;
+    if (e.key === 'Escape') { hide(); sel = null; return; }
+    if (e.key === 'ArrowRight') i++;
+    else if (e.key === 'ArrowLeft') i = Math.max(0, i - 1);
+    else if (e.key === 'Home') i = 0;
+    else if (e.key === 'End') i = lanes[lane].items.length - 1;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const t = sel && lanes[lane].items[i] ? lanes[lane].items[i].t : 0;
+      lane = Math.max(0, Math.min(lanes.length - 1, lane + (e.key === 'ArrowDown' ? 1 : -1)));
+      i = closest(lanes[lane], t);
+    } else return;
+    e.preventDefault();
+    i = Math.max(0, Math.min(lanes[lane].items.length - 1, i));
+    const it = lanes[lane].items[i];
+    if (!it) return;
+    const px = x(it.t);
+    if (px < scroll.scrollLeft + 20 || px > scroll.scrollLeft + scroll.clientWidth - 60) scroll.scrollLeft = px - scroll.clientWidth / 2;
+    show(lane, i, null, true);
+  });
+
+  function closest(l, t) {
+    let best = 0, d = Infinity;
+    l.items.forEach(function (it, i) { const q = Math.abs(it.t - t); if (q < d) { d = q; best = i; } });
+    return best;
+  }
+
+  function setZoom(z) {
+    const mid = (scroll.scrollLeft + scroll.clientWidth / 2) / pps;
+    zoom = Math.max(1, z);
+    draw();
+    scroll.scrollLeft = mid * pps - scroll.clientWidth / 2;
+  }
+  zoomIn.addEventListener('click', function () { setZoom(zoom * 1.7); });
+  zoomOut.addEventListener('click', function () { setZoom(zoom / 1.7); });
+  fit.addEventListener('click', function () { setZoom(1); });
+
+  let lastWidth = -1;
+  const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(function () {
+    if (Math.abs(scroll.clientWidth - lastWidth) < 2) return;
+    lastWidth = scroll.clientWidth;
+    // A long fight on a small screen starts zoomed in enough to read the casts.
+    if (zoom === 1 && room() / (t1 - t0) < 2.2) zoom = 4 / (room() / (t1 - t0));
+    draw();
+  }) : null;
+  if (watch) watch.observe(scroll);
+  if (o.sim) root.setSim(o.sim); else draw();
+  return root;
+}
+
+function legend(hasMana) {
+  const ul = el('ul', { className: 'legend' });
+  function entry(text, make) {
+    const g = s('svg', { viewBox: '0 0 16 12', 'aria-hidden': 'true' });
+    make(g);
+    const li = el('li'); li.append(g, text); ul.append(li);
+  }
+  [['shadow', 'Shadow'], ['fire', 'Fire'], ['support', 'Curses and other spells'], ['other', 'Other']].forEach(function (p) {
+    entry(p[1], function (g) { s('rect', { x: 0, y: 1, width: 16, height: 10, rx: 3, class: 'c-' + p[0] }, g); });
+  });
+  entry('Stopped cast', function (g) { s('rect', { x: 1, y: 1.5, width: 14, height: 9, rx: 3, class: 'stopped' }, g); });
+  entry('Nothing cast', function (g) { s('rect', { x: 0, y: 0, width: 16, height: 12, class: 'gapmark' }, g); });
+  entry('Dead', function (g) { s('rect', { x: 0, y: 0, width: 16, height: 12, class: 'deadmark' }, g); });
+  entry('Dark line in a debuff: cast again while still up', function (g) {
+    s('rect', { x: 0, y: 1, width: 16, height: 10, rx: 3, class: 'c-shadow' }, g);
+    s('line', { x1: 8, x2: 8, y1: 1, y2: 11, class: 'tickmark' }, g);
+  });
+  return ul;
+}
+
+// The same casts as a table, for readers that cannot use the picture.
+function castTable(items) {
+  const body = el('tbody'), box = el('details', null, el('summary', null, 'Casts as a list (' + items.length + ')'));
+  let filled = false;
+  box.addEventListener('toggle', function () {
+    if (filled || !box.open) return;
+    filled = true;
+    items.forEach(function (it) {
+      body.append(el('tr', null, el('td', { className: 'num' }, clock(it.t, true)), el('th', { scope: 'row' }, it.title),
+        el('td', it.stopped || it.gap || it.dead ? { className: 'warntext' } : null, it.lines.map(function (l) { return l.text; }).join(', '))));
+    });
+  });
+  box.append(el('div', { className: 'scroll tall' }, el('table', null,
+    el('thead', null, el('tr', null, el('th', { scope: 'col', className: 'num' }, 'Time'), el('th', { scope: 'col' }, 'Spell'), el('th', { scope: 'col' }, 'Details'))), body)));
+  return box;
+}

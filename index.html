@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.warcraftlogs.com; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Xn's WCL Analyzer</title>
+<meta name="description" content="Paste a Warcraft Logs link and see how a Warlock's boss fights went. WoW: Forever logs are compared with Xn's Forever Warlock Sim.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231a161d'/%3E%3Cpath d='M6 23h5V14H6zM13.5 23h5V8h-5zM21 23h5V17h-5z' fill='%23e3bf6a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">WoW: Forever</div>
+    <h1>Xn's WCL Analyzer</h1>
+    <p>Paste a Warcraft Logs link and see what a Warlock's boss fights were worth. WoW: Forever logs are compared with
+      <a href="https://xnwlk.github.io/WarlockSIM/" rel="noopener">Xn's Forever Warlock Sim</a>.</p>
+  </header>
+
+  <noscript><p class="notice">This page needs JavaScript.</p></noscript>
+
+  <section class="panel" aria-labelledby="linkTitle">
+    <h2 id="linkTitle">Your log</h2>
+    <form id="linkForm" novalidate>
+      <label for="link">Warcraft Logs link</label>
+      <div class="linkrow">
+        <input id="link" name="link" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="600" aria-describedby="linkHint">
+        <button id="go" class="primary" type="submit">Check</button>
+      </div>
+      <p class="hint" id="linkHint">For example <code>https://forever.warcraftlogs.com/reports/aBcDeFgH12345678#fight=3&amp;source=7</code>. A whole report, one fight or one player: all work.</p>
+    </form>
+
+    <div id="account" class="account">
+      <div id="signedOut" class="accrow" hidden>
+        <button id="connect" type="button">Connect Warcraft Logs</button>
+        <p class="hint">Warcraft Logs only gives log data to signed-in users; the sign-in happens on their site and this page never sees your password.</p>
+        <label class="check"><input id="stay" type="checkbox"> Stay signed in on this device</label>
+      </div>
+      <div id="signedIn" class="accrow" hidden>
+        <span class="ok">Connected to Warcraft Logs</span>
+        <button id="signOut" type="button" class="quiet">Sign out</button>
+      </div>
+      <p id="notSetUp" class="notice" hidden>Sign-in is not set up yet. The page will be able to read logs once it is.</p>
+      <p id="demoRow" class="demo" hidden><button id="demo" type="button" class="quiet">Show an example</button> <span class="hint">Made-up sample data, no sign-in needed.</span></p>
+    </div>
+  </section>
+
+  <div id="progress" class="progress" role="status" aria-live="polite" hidden><span class="spin" aria-hidden="true"></span><span id="progressText"></span></div>
+  <div id="message" class="message" role="alert" hidden></div>
+
+  <div id="result" hidden>
+    <p id="sampleNote" class="notice" hidden>This is sample data, made up to show the page. It is nobody's log.</p>
+    <section id="report" class="panel" aria-labelledby="reportTitle"></section>
+    <p id="noSim" class="notice" hidden></p>
+    <section id="raid" class="panel" aria-labelledby="raidTitle" hidden></section>
+    <section id="fight" aria-labelledby="fightTitle" hidden></section>
+    <section id="character" class="panel" aria-labelledby="charTitle" hidden></section>
+  </div>
+
+  <footer>
+    <p>Made by Xn &middot; <a href="https://xnwlk.github.io/WarlockSIM/" rel="noopener">Xn's Forever Warlock Sim</a> &middot;
+      <a href="https://github.com/XNWLK/WCL" rel="noopener">Source on GitHub</a> &middot;
+      <a href="https://xnwlk.github.io/" rel="noopener">More projects</a></p>
+    <p>A fan project, not affiliated with Blizzard Entertainment or Warcraft Logs.</p>
+  </footer>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

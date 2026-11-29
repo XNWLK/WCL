@@ -1,0 +1,28 @@
+{
+    "source":  "Xn\u0027s Forever Warlock Sim",
+    "commit":  "a2a31bb",
+    "subject":  "v233: Reaction time after and before channels; Wrack DS 944.9",
+    "uncommittedChanges":  false,
+    "synced":  "2026-11-29 05:45",
+    "files":  [
+                  "data/consumables.js",
+                  "data/config.js",
+                  "data/talents.js",
+                  "data/spells.js",
+                  "data/races.js",
+                  "data/builds.js",
+                  "data/trinkets.js",
+                  "data/pre-bis-gear.js",
+                  "engine/stats.js",
+                  "engine/spelltable.js",
+                  "engine/rng.js",
+                  "engine/resist.js",
+                  "engine/rotation.js",
+                  "engine/sim.js",
+                  "engine/custom-builds.js"
+              ],
+    "gearFiles":  [
+                      "data/items.js",
+                      "data/item-db.js"
+                  ]
+}

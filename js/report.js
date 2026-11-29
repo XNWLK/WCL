@@ -1,0 +1,207 @@
+// Loads a report's overview and the events of the picked fights.
+import { ApiError } from './api.js';
+import * as spellData from './spells.js';
+import { buildRecord, sourceOf, targetOf, validEvent } from './record.js';
+
+const PRE_MS = 5000;
+const AT_ONCE = 3; // event requests running side by side
+
+const isObj = (v) => !!v && typeof v === 'object';
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v) => (typeof v === 'string' ? v.slice(0, 200) : '');
+const arr = (v) => (Array.isArray(v) ? v : []);
+const ids = (v) => arr(v).filter((x) => num(x) !== null);
+
+function fightsOf(list) {
+  const out = [];
+  for (const f of arr(list)) {
+    if (!isObj(f) || num(f.id) === null || num(f.startTime) === null || !(f.endTime > f.startTime)) continue;
+    const npcs = (l) => arr(l).filter((n) => isObj(n) && num(n.id) !== null)
+      .map((n) => ({ id: n.id, gameID: num(n.gameID), instances: num(n.instanceCount) ?? 1, petOwner: num(n.petOwner) }));
+    const base = {
+      uid: String(f.id), reportFight: f.id, name: str(f.name) || 'Unknown', encounterID: num(f.encounterID) ?? 0,
+      originalEncounterID: num(f.originalEncounterID) ?? 0, kill: f.kill === true, start: f.startTime, end: f.endTime,
+      size: num(f.size) ?? 0, difficulty: num(f.difficulty) ?? 0, bossPct: num(f.bossPercentage),
+      players: ids(f.friendlyPlayers), enemies: npcs(f.enemyNPCs), pets: npcs(f.friendlyPets),
+      isPull: false, parentName: null, runStart: f.startTime, inProgress: f.inProgress === true,
+    };
+    const pulls = arr(f.dungeonPulls).filter((p) => isObj(p) && num(p.startTime) !== null && p.endTime > p.startTime);
+    const bossPulls = pulls.filter((p) => p.encounterID > 0);
+    if (!bossPulls.length) {
+      // a dungeon run without a boss pull is trash, whatever number the run itself has
+      out.push(pulls.length ? { ...base, encounterID: 0 } : base);
+      continue;
+    }
+    pulls.forEach((p, i) => {
+      if (!(p.encounterID > 0)) return;
+      out.push({
+        ...base, uid: `${f.id}.${num(p.id) ?? i + 1}`, name: str(p.name) || 'Unknown', encounterID: p.encounterID, originalEncounterID: 0,
+        kill: p.kill === true, start: p.startTime, end: p.endTime, bossPct: p.kill === true ? 0 : null,
+        isPull: true, parentName: base.name,
+      });
+    });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+export async function loadReport(api, link) {
+  const { report, rate } = await api.overview(link.game, link.code);
+  const master = isObj(report.masterData) ? report.masterData : {};
+  const actors = new Map();
+  for (const a of arr(master.actors)) {
+    if (!isObj(a) || num(a.id) === null) continue;
+    actors.set(a.id, {
+      id: a.id, gameID: num(a.gameID), name: str(a.name), type: str(a.type), subType: str(a.subType),
+      server: str(a.server), petOwner: num(a.petOwner), icon: str(a.icon),
+    });
+  }
+  const abilities = new Map();
+  for (const a of arr(master.abilities)) {
+    if (isObj(a) && num(a.gameID) !== null) abilities.set(a.gameID, { id: a.gameID, name: str(a.name), icon: str(a.icon), type: a.type ?? null });
+  }
+  const fights = fightsOf(report.fights);
+  const warlocks = [];
+  for (const a of actors.values()) {
+    if (a.type !== 'Player' || a.subType !== 'Warlock') continue;
+    const mine = fights.filter((f) => !f.players.length || f.players.includes(a.id)).map((f) => f.uid);
+    if (mine.length) warlocks.push({ id: a.id, name: a.name, server: a.server, fights: mine });
+  }
+  warlocks.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    game: link.game, code: link.code, title: str(report.title), startTime: num(report.startTime) ?? 0,
+    zone: isObj(report.zone) ? { id: num(report.zone.id), name: str(report.zone.name) } : null,
+    visibility: str(report.visibility), rate, fights, warlocks, actors, abilities,
+  };
+}
+
+const escapeText = (name) => String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+// onProgress({done, total, label, events}) while loading. Returns one Record per fight the player was in.
+export async function loadRecords(api, rep, fights, playerId, onProgress, deps = spellData) {
+  const picked = arr(fights).filter((f) => !f.players.length || f.players.includes(playerId)).sort((a, b) => a.start - b.start);
+  if (!picked.length) return [];
+  const actor = rep.actors.get(playerId);
+  if (!actor) throw new ApiError('report', 'This player is not part of the report.');
+  const player = { id: playerId, name: actor.name, server: actor.server };
+  const warnings = [];
+
+  const numbers = [...new Set(picked.map((f) => f.reportFight))];
+  const first = Math.min(...picked.map((f) => f.start));
+  const range = {
+    startTime: Math.max(0, first - PRE_MS),
+    endTime: Math.max(...picked.map((f) => f.end)),
+  };
+  // one fight: the plain time range, so that casts just before the pull are in it; several: only those fights
+  if (numbers.length > 1) range.fightIDs = numbers;
+
+  let done = 0;
+  let total = 7;
+  let count = 0;
+  let failed = false;
+  const tell = (label) => { if (onProgress && !failed) onProgress({ done, total, label, events: count }); };
+  const load = async (label, params) => {
+    if (failed) return [];
+    tell(label);
+    let before = 0;
+    const list = await api.events(rep.game, rep.code, { ...range, ...params }, (n) => { count += n - before; before = n; tell(label); });
+    done++;
+    tell(label);
+    return list;
+  };
+  const from = (list, id) => list.filter((e) => !validEvent(e) || sourceOf(e) === id);
+
+  const steps = {
+    casts: async () => from(await load('Casts', { dataType: 'Casts', sourceID: playerId, includeResources: true }), playerId),
+    damage: loadDamage,
+    // other players' lines (if the API sends any) stay in: buildRecord keeps the own ones and looks for another Curse of the Elements
+    debuffs: () => load('Debuffs', { dataType: 'Debuffs', hostilityType: 'Enemies', sourceID: playerId }),
+    buffs: loadBuffs,
+    deaths: () => load('Deaths', { dataType: 'Deaths', hostilityType: 'Friendlies' }),
+    enemyDeaths: () => load('Deaths', { dataType: 'Deaths', hostilityType: 'Enemies' }),
+    combatant: () => load('Gear and talents', {
+      dataType: 'CombatantInfo', sourceID: playerId,
+      startTime: Math.max(0, Math.min(...picked.map((f) => num(f.runStart) ?? f.start)) - PRE_MS),
+    }),
+  };
+
+  async function loadDamage() {
+    const own = await load('Damage', { dataType: 'DamageDone', sourceID: playerId });
+    const pets = new Set();
+    for (const a of rep.actors.values()) if (a.petOwner === playerId && a.id !== playerId) pets.add(a.id);
+    const inFights = new Set();
+    for (const f of picked) for (const p of f.pets) { if (p.petOwner === playerId) pets.add(p.id); inFights.add(p.id); }
+    const here = [...pets].filter((id) => !inFights.size || inFights.has(id));
+    const mine = own.filter((e) => !validEvent(e) || sourceOf(e) === playerId || pets.has(sourceOf(e)));
+    // the player's own list already has the demon's damage: asking again would count it twice
+    if (own.some((e) => validEvent(e) && pets.has(sourceOf(e)))) return mine;
+    total += here.length;
+    for (const id of here) {
+      const list = await load('Demon damage', { dataType: 'DamageDone', sourceID: id });
+      for (const e of list) if (!validEvent(e) || sourceOf(e) === id) mine.push(e);
+    }
+    return mine;
+  }
+
+  async function loadBuffs() {
+    const onPlayer = (list) => list.filter((e) => !validEvent(e) || targetOf(e) === playerId);
+    const list = onPlayer(await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', targetID: playerId }));
+    if (list.some(validEvent)) return list;
+    total++;
+    return onPlayer(await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', sourceID: playerId }));
+  }
+
+  const events = {};
+  const queue = Object.keys(steps);
+  const worker = async () => {
+    while (queue.length && !failed) {
+      const name = queue.shift();
+      try { events[name] = await steps[name](); } catch (e) { failed = true; throw e; }
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+
+  // How the API reads sourceID for debuffs on enemies is not certain: when nothing came back, ask by name.
+  const dots = events.damage.some((e) => validEvent(e) && e.tick === true && sourceOf(e) === playerId);
+  const real = (list) => list.some((e) => validEvent(e) && /debuff/.test(e.type) && sourceOf(e) === playerId);
+  if (!real(events.debuffs) && dots) {
+    const filterExpression = `source.name = "${escapeText(player.name)}" AND type in ("applydebuff","refreshdebuff","removedebuff")`;
+    for (const dataType of ['Debuffs', 'All']) {
+      total++;
+      const params = dataType === 'Debuffs' ? { dataType, hostilityType: 'Enemies', filterExpression } : { dataType, filterExpression };
+      try {
+        const more = from(await load('Debuffs', params), playerId);
+        events.debuffs = [...events.debuffs, ...more];
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.kind !== 'query') throw e;
+      }
+      if (real(events.debuffs)) break;
+    }
+    if (!real(events.debuffs)) warnings.push('Warcraft Logs gave no debuff lines for this player.');
+  }
+
+  done = total;
+  tell('Done');
+  const slices = split(picked, events);
+  return picked.map((f, i) => {
+    const rec = buildRecord(rep, f, player, slices[i], deps);
+    rec.warnings.push(...warnings);
+    return rec;
+  });
+}
+
+// The events of every fight. A line inside one picked fight is not also the next one's "before the pull".
+function split(fights, events) {
+  const out = fights.map(() => ({}));
+  for (const [name, list] of Object.entries(events)) {
+    if (name === 'combatant') { out.forEach((o) => { o.combatant = list; }); continue; }
+    out.forEach((o) => { o[name] = []; });
+    for (const e of list) {
+      if (!validEvent(e)) { out[0][name].push(e); continue; }
+      const t = e.timestamp;
+      let home = fights.findIndex((f) => t >= f.start && t <= f.end);
+      if (home < 0) home = fights.findIndex((f) => t < f.start && t >= f.start - 3000);
+      if (home >= 0) out[home][name].push(e);
+    }
+  }
+  return out;
+}

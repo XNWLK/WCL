@@ -1,0 +1,6 @@
+tools/node_modules/
+private/
+docs/
+CLAUDE.md
+TODO.md
+*.zip
