@@ -1,6 +1,6 @@
 // Building blocks of the page: small DOM helpers and the parts of the result (report head, raid, fight, character).
 // Everything from a log goes in as a text node. No HTML strings anywhere.
-import { BUILDS, RACES, GEAR_MODES, GEAR_STATS, TALENTS, makeCharacter, talentSplit } from './character.js';
+import { BUILDS, RACES, GEAR_MODES, BUFF_MODES, GEAR_STATS, TALENTS, makeCharacter, talentSplit } from './character.js';
 
 export function el(tag, props, ...children) {
   const n = document.createElement(tag);
@@ -199,7 +199,15 @@ function simLine(x) {
   if (x.simState === 'wait') return x.simText || 'Simulating this fight…';
   if (x.simState === 'none') return x.simText || '';
   if (x.simState === 'failed') return x.simText || 'The sim could not run for this fight. The numbers from the log are complete.';
-  return 'The sim fights one target for the same time without moving, with the character below. It is an estimate of what was possible, not a promise.';
+  return 'The sim fights one target for the same time without moving, with the character below' + simBuffText(x.sim) + '. It is an estimate of what was possible, not a promise.';
+}
+
+// " and the buffs of your log (A, B and 9 more)"
+function simBuffText(sim) {
+  if (!sim || !sim.buffMode) return '';
+  const used = sim.buffsUsed || [], first = used.slice(0, 4), more = used.length - first.length;
+  const names = !used.length ? ': none' : ' (' + first.join(', ') + (more > 0 ? ' and ' + more + ' more' : '') + ')';
+  return (sim.buffMode === 'log' ? ' and with the buffs of your log' : ' and with its usual raid buffs and consumables') + names;
 }
 
 function tile(value, label, main) { return el('div', { className: 'tile' + (main ? ' main' : '') }, el('b', null, value), el('span', null, label)); }
@@ -266,6 +274,11 @@ const STAT_ORDER = ['sp', 'hitPct', 'critPct', 'hastePct', 'int', 'spi', 'sta', 
 const DEMONS = [['', 'None'], ['imp', 'Imp'], ['succubus', 'Succubus'], ['felhunter', 'Felhunter'], ['voidwalker', 'Voidwalker']];
 const TREES = ['Affliction', 'Demonology', 'Destruction'];
 
+function whyNoBuffs(buffs) {
+  const n = buffs && buffs.notes && buffs.notes[0];
+  return n ? n.charAt(0).toLowerCase() + n.slice(1) : 'the log does not hold them.';
+}
+
 // o: { guess, edits, name, onEdit(edits, redraw) }   returns { root, setSim(sim) }
 export function characterPanel(o) {
   let edits = o.edits;
@@ -306,7 +319,13 @@ export function characterPanel(o) {
       else if (shown) change({ gearMode: 'custom', gear: shown }, true);
       else gearSelect.value = me.gearMode;                                   // nothing to start from yet
     }));
-  root.append(el('div', { className: 'charpick' }, top));
+  // Buffs: those of the log when it holds them. Back to the log's is the same as no choice at all.
+  const buffs = me.buffs || guess.buffs || null, buffsKnown = !!(buffs && buffs.known), buffModes = BUFF_MODES.filter(function (m) { return m[0] !== 'log' || buffsKnown; });
+  top.append(choice('cBuffs', 'Buffs', buffModes, me.buffMode, mark(has('buffMode') && buffsKnown, me.buffMode === 'log'), function (v) {
+    change({ buffMode: v === 'log' ? undefined : v }, true);
+  }));
+  const why = buffsKnown ? '' : 'Buffs from the log cannot be chosen: ' + whyNoBuffs(buffs);
+  root.append(el('div', { className: 'charpick' }, top, why ? el('p', { className: 'hint pickhint' }, why) : null));
   const gearSelect = top.querySelector('#cGear');
 
   // Stats: the sim's answer says what it used; changing one makes them your own values.
@@ -362,21 +381,36 @@ export function characterPanel(o) {
     cols.append(col);
   });
   box.append(cols);
-  root.append(box);
 
+  const buffBox = el('div', { className: 'buffs' });
   const notes = el('ul', { className: 'notes charnotes' });
-  root.append(notes);
+  root.append(buffBox, box, notes);
   reset.hidden = !Object.keys(edits).length;
   reset.addEventListener('click', function () { o.onEdit({}, true); });
   root.append(el('div', { className: 'actions' }, reset));
 
+  function fillBuffs(sim) {
+    const used = (sim && sim.buffsUsed) || null, off = (sim && sim.buffMode === 'log' && sim.buffsOff) || [], unknown = me.buffMode === 'log' && buffs ? buffs.unknown || [] : [];
+    buffBox.replaceChildren(el('h3', null, 'Buffs and consumables in the sim'));
+    if (!used) buffBox.append(el('p', { className: 'hint' }, 'Comes with the sim.'));
+    else if (!used.length) buffBox.append(el('p', { className: 'hint' }, 'None.'));
+    else {
+      const ul = el('ul', { className: 'pills' });
+      used.forEach(function (n) { ul.append(el('li', null, String(n))); });
+      buffBox.append(ul);
+    }
+    if (off.length) buffBox.append(el('p', { className: 'hint' }, 'Usual in the sim, but not in your log: ' + off.join(', ') + '.'));
+    if (unknown.length) buffBox.append(el('p', { className: 'hint' }, 'In your log, but not in the sim: ' + unknown.join(', ') + '.'));
+  }
+
   function setSim(sim) {
     if (sim && sim.gear && !own) shown = Object.assign({ critIncludesAll: false }, sim.gear);
     fill();
+    fillBuffs(sim);
     const seen = new Set();
     notes.replaceChildren();
-    (guess.notes || []).concat((sim && sim.notes) || []).forEach(function (n) {
-      if (seen.has(n)) return;
+    (me.notes || guess.notes || []).concat((sim && sim.notes) || []).forEach(function (n) {
+      if (seen.has(n) || /^Not in the sim: /.test(n) || (!buffsKnown && buffs && n === buffs.notes[0])) return;      // these stand with the buffs
       seen.add(n);
       notes.append(el('li', null, String(n)));
     });

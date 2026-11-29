@@ -92,6 +92,29 @@ export async function loadReport(api, link) {
 
 const escapeText = (name) => String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
+// The debuff ids the sim knows (js/buffs.js); without that file nothing is asked.
+async function debuffIdsOf(deps) {
+  let list = deps.DEBUFF_IDS;
+  if (list === undefined) { try { list = (await import('./buffs.js')).DEBUFF_IDS; } catch { list = null; } }
+  const all = list && typeof list[Symbol.iterator] === 'function' && typeof list !== 'string' ? [...list] : [];
+  return [...new Set(all.filter((id) => Number.isInteger(id) && id > 0))];
+}
+
+// js/character.js knows the level of a Warlock (talent points, spell ranks); without it everybody counts as level 60.
+async function levelOf(deps, record) {
+  try {
+    const f = deps.levelOf || (await import('./character.js')).levelOf;
+    const lv = f(record);
+    return lv && lv.sure === true && num(lv.level) !== null ? lv.level : null;
+  } catch { return null; }
+}
+
+// Requests for one player, however many fights are picked (Warcraft Logs counts them against an hourly limit):
+//   7  casts, damage, own debuffs, buffs, deaths, enemy deaths, gear and talents
+//  +1  for each demon of the picked fights, unless the damage list holds demons already
+//  +1  the raid's debuffs: only Forever, level 60, a boss fight, own damage and a known list of buffs (else the sim cannot use them)
+//  +1  own debuffs by name, only when DoTs ticked and the first list had none
+// A list longer than 10,000 lines takes one request per 10,000. Only the casts carry resources.
 // onProgress({done, total, label, events}) while loading. Returns one Record per fight the player was in.
 export async function loadRecords(api, rep, fights, playerId, onProgress, deps = spellData) {
   const picked = once(arr(fights).filter((f) => !f.players.length || f.players.includes(playerId))).sort((a, b) => a.start - b.start);
@@ -107,6 +130,8 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
     startTime: Math.max(0, first - PRE_MS),
     endTime: Math.max(...picked.map((f) => f.end)),
   };
+  // gear and buffs are known from the start of a dungeon run on
+  const runFrom = Math.max(0, Math.min(...picked.map((f) => num(f.runStart) ?? f.start)) - PRE_MS);
   // one fight: the plain time range, so that casts just before the pull are in it; several: only those fights
   if (numbers.length > 1) range.fightIDs = numbers;
 
@@ -134,10 +159,7 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
     buffs: loadBuffs,
     deaths: () => load('Deaths', { dataType: 'Deaths', hostilityType: 'Friendlies' }),
     enemyDeaths: () => load('Deaths', { dataType: 'Deaths', hostilityType: 'Enemies' }),
-    combatant: () => load('Gear and talents', {
-      dataType: 'CombatantInfo', sourceID: playerId,
-      startTime: Math.max(0, Math.min(...picked.map((f) => num(f.runStart) ?? f.start)) - PRE_MS),
-    }),
+    combatant: () => load('Gear and talents', { dataType: 'CombatantInfo', sourceID: playerId, startTime: runFrom }),
   };
 
   async function loadDamage() {
@@ -159,11 +181,8 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   }
 
   async function loadBuffs() {
-    const onPlayer = (list) => list.filter((e) => !validEvent(e) || targetOf(e) === playerId);
-    const list = onPlayer(await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', targetID: playerId }));
-    if (list.some(validEvent)) return list;
-    total++;
-    return onPlayer(await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', sourceID: playerId }));
+    const list = await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', targetID: playerId, startTime: runFrom });
+    return list.filter((e) => !validEvent(e) || targetOf(e) === playerId);
   }
 
   const events = {};
@@ -181,16 +200,11 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   const real = (list) => list.some((e) => validEvent(e) && /debuff/.test(e.type) && sourceOf(e) === playerId);
   if (!real(events.debuffs) && dots) {
     const filterExpression = `source.name = "${escapeText(player.name)}" AND type in ("applydebuff","refreshdebuff","removedebuff")`;
-    for (const dataType of ['Debuffs', 'All']) {
-      total++;
-      const params = dataType === 'Debuffs' ? { dataType, hostilityType: 'Enemies', filterExpression } : { dataType, filterExpression };
-      try {
-        const more = from(await load('Debuffs', params), playerId);
-        events.debuffs = [...events.debuffs, ...more];
-      } catch (e) {
-        if (!(e instanceof ApiError) || e.kind !== 'query') throw e;
-      }
-      if (real(events.debuffs)) break;
+    total++;
+    try {
+      events.debuffs = [...events.debuffs, ...from(await load('Debuffs', { dataType: 'All', filterExpression }), playerId)];
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.kind !== 'query') throw e;
     }
     if (!real(events.debuffs)) warnings.push('Warcraft Logs gave no debuff lines for this player.');
   }
@@ -198,11 +212,32 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   // a report that does not name its game: Forever logs say so in the gear lines
   if (num(rep.gameVersion) === null && events.combatant.some((e) => validEvent(e) && sourceOf(e) === playerId && e.expansion === 'forever')) rep.game = 'forever';
 
+  // the raid's debuffs, only when the sim can use them
+  events.bossDebuffs = null;
+  let debuffIds = [];
+  if (rep.game === 'forever' && picked.some((f) => f.encounterID > 0)
+    && events.combatant.some((e) => validEvent(e) && sourceOf(e) === playerId && Array.isArray(e.auras))
+    && events.damage.some((e) => validEvent(e) && sourceOf(e) === playerId)) {
+    const parts = split(picked, events);
+    const i = parts.reduce((best, o, k) => (o.casts.length > parts[best].casts.length ? k : best), 0);
+    const level = await levelOf(deps, buildRecord(rep, picked[i], player, parts[i], deps));
+    if (level === null || level >= 60) debuffIds = await debuffIdsOf(deps);
+  }
+  if (debuffIds.length) {
+    total++;
+    try {
+      events.bossDebuffs = await load('Raid debuffs', { dataType: 'Debuffs', hostilityType: 'Enemies', filterExpression: `ability.id in (${debuffIds.join(', ')})` });
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e; // nice to have: the evaluation goes on without it
+    }
+  }
+
+  if (typeof api.rate === 'function') rep.rate = api.rate() ?? rep.rate; // what is left of the hourly limit, for the page
   done = total;
   tell('Done');
   const slices = split(picked, events);
   return picked.map((f, i) => {
-    const rec = buildRecord(rep, f, player, slices[i], deps);
+    const rec = buildRecord(rep, f, player, { ...slices[i], debuffIds }, deps);
     rec.warnings.push(...warnings);
     return rec;
   });
@@ -213,6 +248,15 @@ function split(fights, events) {
   const out = fights.map(() => ({}));
   for (const [name, list] of Object.entries(events)) {
     if (name === 'combatant') { out.forEach((o) => { o.combatant = list; }); continue; }
+    if (name === 'buffs') { // they reach back to the start of the run
+      out.forEach((o, i) => {
+        const f = fights[i];
+        const from = (num(f.runStart) ?? f.start) - PRE_MS;
+        o.buffs = list.filter((e) => (validEvent(e) ? e.timestamp >= from && e.timestamp <= f.end : i === 0));
+      });
+      continue;
+    }
+    if (list === null) { out.forEach((o) => { o[name] = null; }); continue; }
     out.forEach((o) => { o[name] = []; });
     for (const e of list) {
       if (!validEvent(e)) { out[0][name].push(e); continue; }

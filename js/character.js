@@ -1,5 +1,6 @@
 // Who is being compared: build, talents, race and gear, guessed from a log record (or chosen by the visitor).
 import { rankOf } from './spells.js';
+import { buffsFrom, simBuffs } from './buffs.js';
 // Pure functions, no sim files needed: the small tables below are checked against the vendored sim by tools/check-sim.mjs.
 
 /** The sim's ready builds (key, name, demon, sacrificed demon, talents). */
@@ -19,6 +20,8 @@ export const BUILDS = [
 export const RACES = [['human', 'Human'], ['gnome', 'Gnome'], ['orc', 'Orc'], ['undead', 'Undead'], ['troll', 'Troll'], ['none', 'Not known']];
 /** Gear choices: the sim's two lists, the gear of the log, own values. */
 export const GEAR_MODES = [['preBis', 'Pre-BiS'], ['maxBis', 'Max Pre-BiS'], ['log', 'From the log'], ['custom', 'Own values']];
+/** Raid buffs, consumables and boss debuffs: those of the log, or the sim's usual set. */
+export const BUFF_MODES = [['log', 'From the log'], ['usual', "The sim's usual"]];
 export const GEAR_STATS = ['sp', 'shadowSp', 'fireSp', 'hitPct', 'critPct', 'hastePct', 'pierce', 'spellPen', 'int', 'spi', 'sta', 'mp5'];
 
 // key, tree (0 Affliction, 1 Demonology, 2 Destruction), ranks, then the ids a log may carry for it: talent, definition, spell
@@ -218,7 +221,8 @@ function addEvidence(ev, record) {
   for (const [k, n] of casts) ev.casts.set(k, (ev.casts.get(k) || 0) + n);
   for (const b of Array.isArray(record.buffs) ? record.buffs : []) if (b && typeof b.key === 'string') ev.buffs.add(b.key);
   const auras = isObj(record.combatant) && Array.isArray(record.combatant.auras) ? record.combatant.auras : [];
-  for (const a of auras) if (a && AURA_IDS.has(toNum(a.id))) ev.buffs.add(AURA_IDS.get(toNum(a.id)));
+  const during = isObj(record.auras) && Array.isArray(record.auras.list) ? record.auras.list : [];
+  for (const a of [...auras, ...during]) if (a && AURA_IDS.has(toNum(a.id))) ev.buffs.add(AURA_IDS.get(toNum(a.id)));
   for (const d of Array.isArray(record.debuffs) ? record.debuffs : []) if (d && typeof d.key === 'string') ev.buffs.add(d.key);
   if (Array.isArray(record.pets)) for (const p of record.pets) {
     const m = /^(imp|succubus|incubus|felhunter|voidwalker)$/.exec(p && typeof p.kind === 'string' ? p.kind.toLowerCase() : '');
@@ -254,8 +258,8 @@ function fromSpells(ev, pet, sac) {
   if (wrack && wrack >= inc) return { key: 'wrack_ds', sure: !pet };
   if (inc) return pet ? { key: 'destro_incin_succ', sure: pet === 'succubus' } : { key: 'destro_incin_ds', sure: sac === 'succubus' || ev.seconds >= 30 };
   const brand = used('demonicBrand') || ev.buffs.has('demonicBrand');
-  if (pet === 'imp') return { key: 'demo_pact_fire', sure: brand && c('searingPain') >= c('shadowBolt') };
-  if (pet) return c('searingPain') > 2 * c('shadowBolt') && c('searingPain') >= 8 ? { key: 'demo_pact_fire', sure: false } : { key: 'demo_pact_succ_sb', sure: pet === 'succubus' && brand && used('shadowBolt') };
+  if (pet === 'imp') return { key: 'demo_pact_fire', sure: (brand || sac === 'succubus') && c('searingPain') >= c('shadowBolt') };
+  if (pet) return c('searingPain') > 2 * c('shadowBolt') && c('searingPain') >= 8 ? { key: 'demo_pact_fire', sure: false } : { key: 'demo_pact_succ_sb', sure: pet === 'succubus' && (brand || sac === 'imp') && used('shadowBolt') };
   if (d('conflagrate') > 0 || c('conflagrate') > 0) return { key: 'destro_incin_ds', sure: false };
   if (c('searingPain') > c('shadowBolt') || c('soulFire') > 3) return { key: 'demo_pact_fire', sure: false };
   if (used('shadowBolt')) return { key: 'demo_pact_succ_sb', sure: false };
@@ -329,10 +333,17 @@ export function guessCharacter(record, { records } = {}) {
   }
   const gearKnown = items.length >= 8;
   sure.gear = items.length >= 12;
-  notes.push(gearKnown ? 'Gear: what you wore in the log. Raid buffs and consumables: the sim\'s usual ones.' : `Gear: not in the log; the sim uses its Pre-BiS gear for ${build.name}, with its usual raid buffs and consumables.`);
+  notes.push(gearKnown ? 'Gear: what you wore in the log.' : `Gear: not in the log; the sim uses its Pre-BiS gear for ${build.name}.`);
+  const buffs = buffsFrom(mine), buffMode = buffs.known ? 'log' : 'usual', buffNotes = buffNotesOf(buffMode, buffs);
+  notes.push(...buffNotes);
 
   return { buildKey: key, buildName: build.name, talents, race, gear: null, gearMode: gearKnown ? 'log' : 'preBis', items: gearKnown ? items : null,
-    pet: pet === 'other' ? null : pet, sacrifice: sac || (talents && talents.demonicSacrifice && ev.seconds >= 30 && build.sacrifice !== pet ? build.sacrifice : null), sure, notes };
+    buffMode, buffs, buffNotes, pet: pet === 'other' ? null : pet, sacrifice: sac || (talents && talents.demonicSacrifice && ev.seconds >= 30 && build.sacrifice !== pet ? build.sacrifice : null), sure, notes };
+}
+
+function buffNotesOf(mode, buffs) {
+  if (mode === 'log') return ['Raid buffs, consumables and boss debuffs: those of the log.', ...buffs.notes];
+  return buffs && buffs.known ? ['Raid buffs, consumables and boss debuffs: the sim\'s usual ones, not those of the log.'] : buffs && buffs.notes.length ? buffs.notes.slice() : ['Raid buffs, consumables and boss debuffs: the sim\'s usual ones.'];
 }
 
 /** A full character from some choices (and a guessed one as the base). Everything is checked; unknown values keep the base's. */
@@ -364,6 +375,16 @@ export function makeCharacter(overrides, base) {
   }
   const mode = modeOk(o.gearMode) ? o.gearMode : isObj(o.gear) ? 'custom' : modeOk(b.gearMode) ? b.gearMode : 'preBis';
   out.gearMode = (mode === 'custom' && !out.gear) || (mode === 'log' && !out.items) ? 'preBis' : mode;
+  // buffs: what the record showed stays with the character, so the visitor can go back and forth
+  const strings = (l) => (Array.isArray(l) ? l.filter((n) => typeof n === 'string') : []);
+  const sb = simBuffs(b.buffs);
+  out.buffs = sb ? { known: true, ...sb, on: strings(b.buffs.on), off: strings(b.buffs.off), unknown: strings(b.buffs.unknown), notes: strings(b.buffs.notes) }
+    : isObj(b.buffs) ? { known: false, notes: strings(b.buffs.notes), on: [], off: [], unknown: [] } : null;
+  const want = BUFF_MODES.some(([k]) => k === o.buffMode) ? o.buffMode : BUFF_MODES.some(([k]) => k === b.buffMode) ? b.buffMode : 'log';
+  out.buffMode = want === 'log' && sb ? 'log' : 'usual';
+  const oldNotes = strings(b.buffNotes);
+  out.buffNotes = buffNotesOf(out.buffMode, out.buffs);
+  out.notes = [...out.notes.filter((n) => !oldNotes.includes(n)), ...out.buffNotes];
   if (o.gearMode !== undefined || o.gear !== undefined) out.sure.gear = out.gearMode === 'custom' || (out.gearMode === 'log' && out.items.length >= 12);
   return out;
 }
@@ -372,6 +393,7 @@ export function makeCharacter(overrides, base) {
 export function simCharacter(character) {
   const c = makeCharacter({}, character), out = { buildKey: c.buildKey, race: c.race, gearMode: c.gearMode };
   if (c.talents) { out.talents = c.talents; out.pet = c.pet; out.sacrifice = c.sacrifice; }
+  if (c.buffMode === 'log') out.buffs = simBuffs(c.buffs);
   if (c.gearMode === 'custom') out.gear = c.gear;
   if (c.gearMode === 'log') out.items = c.items.map((i) => ({ id: Number(i && i.id) || 0, enchant: Number(i && i.enchant) || 0, ilvl: Number(i && i.ilvl) || 0 })).sort((x, y) => x.id - y.id || x.enchant - y.enchant);
   return out;

@@ -117,6 +117,29 @@ function makeBuild(ch, notes) {
   return b;
 }
 
+// ---------- buffs ----------
+// Raid buffs, consumables and boss debuffs of the log (lists of the sim's own keys) instead of the sim's usual set.
+// Returns the names that count now, and the usual ones that are off.
+function applyBuffs(cfg, want) {
+  var usual = namesOn(cfg);
+  if (!want || typeof want !== 'object') return { used: usual.map(function (x) { return x.name; }), off: [], mode: 'usual' };
+  function set(table, keys) { Object.keys(table).forEach(function (k) { table[k].on = Array.isArray(keys) && keys.indexOf(k) >= 0; }); }
+  set(cfg.buffs, want.buffs); set(cfg.consumables, want.consumables);
+  if (Array.isArray(want.debuffs)) set(cfg.debuffs, want.debuffs);
+  var counts = want.counts || {};
+  Object.keys(cfg.buffs).forEach(function (k) { if (has(counts, k) && cfg.buffs[k].count != null) cfg.buffs[k].count = Math.round(num(counts[k], 1, cfg.buffs[k].maxCount || 5, 1)); });
+  cfg.professions.engineering = want.engineering === true;
+  var now = namesOn(cfg), ids = now.map(function (x) { return x.id; });
+  var stone = now.some(function (x) { return x.group === 'stone'; });
+  return { used: now.map(function (x) { return x.name; }), mode: 'log',
+    off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone); }).map(function (x) { return x.name; }) };
+}
+function namesOn(cfg) {
+  var WL = self.WL, row = function (kind) { return function (x) { return { id: kind + ':' + (x.key || x.id), name: x.name, group: x.group }; }; };
+  return WL.activeBuffs(cfg).map(row('b')).concat(WL.activeConsumables(cfg).map(row('c')),
+    Object.keys(cfg.debuffs).filter(function (k) { return cfg.debuffs[k].on; }).map(function (k) { return { id: 'd:' + k, name: cfg.debuffs[k].name }; }));
+}
+
 // ---------- one run, in steps ----------
 // A channel that missed when it was cast never runs (the ticks of an area channel that miss carry their number, n).
 function missedChannel(e, open, key) { return !!open && e.type === 'miss' && e.spell === key && e.n == null && e.t <= open.t + 0.01; }
@@ -181,6 +204,7 @@ function makeRun(job) {
         (Object.keys(r.enchants).length || r.enchantsUnknown ? '' : ' The log shows no enchants: none are counted.'));
     } else notes.push('The gear in the log could not be read: the sim uses its usual gear for this build.');
   }
+  var buffInfo = applyBuffs(cfg, ch.buffs);
   var race = WL.SIM_RACE_KEYS.indexOf(ch.race) >= 0 ? ch.race : WL.BASELINE_RACE;
   var cfgIn = WL.cfgFor(build, cfg);
   var stats = WL.computeStats(build, race, cfgIn), table = WL.buildSpellTable(build, stats, cfgIn);
@@ -219,7 +243,7 @@ function makeRun(job) {
       endMana: endMana / n, total: sum(totals) / n, byKey: byKey, uptime: uptime, sample: sample, spells: spells,
       gcd: Math.max(cb.minGcd, cb.gcd / haste), minGcd: cb.minGcd, manaPerTap: tapCount ? tapGain / tapCount : (self.WL.SPELLS.lifeTap.manaBase + (stats.spi || 0)) * (1 + impLT / 100),
       buildKey: build.key, buildName: build.short || build.name, race: race, maxMana: stats.maxMana, iterations: n, gearUsed: gearUsed, gearInfo: gearInfo,
-      gear: pick(cfgIn.gear), names: names, notes: notes, commit: manifest && manifest.commit || '' };
+      gear: pick(cfgIn.gear), buffMode: buffInfo.mode, buffsUsed: buffInfo.used, buffsOff: buffInfo.off, names: names, notes: notes, commit: manifest && manifest.commit || '' };
   }
   return { total: n, step: function (count) { for (var i = 0; i < count && done < n; i++) one(); return done; }, finish: finish };
 }

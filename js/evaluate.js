@@ -293,6 +293,7 @@ function analyse(record, sim, SPELLS) {
 
   // mana at the end: the last the log shows, when that is near the end
   A.endMana = null;
+  A.otherCoe = otherCoe(record, SPELLS);
   let lastMana = null;
   const manas = arr(record.mana).filter(m => m && isNum(m.mana) && !(isNum(m.max) && m.max <= 0));
   // nothing but zeros: the log does not hold your mana
@@ -342,10 +343,37 @@ function uptimes(A, sim, scale) {
   return out;
 }
 
+// The part of the fight another Warlock's Curse of the Elements was on the boss (0..1); null when the log does not say.
+function otherCoe(record, SPELLS) {
+  const b = obj(record.bossDebuffs);
+  if (b.known !== true) return null;
+  const s = obj(own(SPELLS, COE)), ids = arr(s.ids), name = (s.name || NAMES[COE]).toLowerCase();
+  return Math.min(1, arr(b.list).reduce((m, d) => d && !d.mine && (ids.indexOf(d.id) >= 0 || String(d.name).toLowerCase() === name) ? Math.max(m, num(d.share)) : m, 0));
+}
+// What the sim's buffs are: { text } for the notes, or null when the sim does not say.
+function buffNote(record, sim) {
+  const used = sim.buffsUsed;
+  if (!used || typeof used !== 'object') return null;
+  const names = arr(Array.isArray(used) ? used : used.on).map(x => (x && typeof x === 'object' ? x.name : x)).filter(x => typeof x === 'string' && x);
+  const mode = sim.buffMode || used.mode, auras = obj(record.auras);
+  const listed = names.slice(0, 8).join(', ') + (names.length > 8 ? ' and ' + (names.length - 8) + ' more' : '');
+  if (mode === 'usual') {
+    if (auras.known !== true) return 'The log does not say which buffs you had: the sim has its usual raid buffs and consumables.';
+    const inLog = arr(auras.list).filter(a => a && typeof a.name === 'string' && a.name.length > 3 && num(a.share, 1) >= 0.5).map(a => a.name.toLowerCase());
+    const missing = names.filter(n => { const l = n.toLowerCase(); return !inLog.some(x => l.indexOf(x) >= 0 || x.indexOf(l) >= 0); });
+    if (names.length && missing.length > names.length / 2) return 'The sim had raid buffs and consumables the log does not show (its usual ones were chosen), so it is ahead for that too.';
+    return 'The sim has its usual raid buffs and consumables, not exactly those of the log.';
+  }
+  if (!names.length) return mode === 'log' ? 'The sim has the buffs of the log: none that count were found, so it has none.' : 'The sim has no buffs.';
+  return mode === 'log' ? null : 'The sim has these buffs: ' + listed + '.';   // the page lists the log's own buffs itself
+}
+
 // Is Curse of the Elements yours to answer for?
 function coeJudged(A, u, record, sim) {
   if (!sim || !(u.sim >= 0.05 * A.T)) return false;
+  if (A.otherCoe !== null && A.otherCoe >= 0.5) return false;   // another Warlock had it
   if (u.you >= 0.05 * A.T || num(A.castsOf[COE]) > 0 || u.failed) return true;
+  if (A.otherCoe !== null) return !CURSES.some(k => A.up(k).length);
   if (record.otherCoe === true || (isNum(record.warlocks) && record.warlocks > 1)) return false;
   if (CURSES.some(k => A.up(k).length)) return false;
   return record.otherCoe === false || record.warlocks === 1 || (num(record.size) > 0 && record.size <= 5);
@@ -380,7 +408,7 @@ function findCosts(A, record, sim, scale, ups) {
     // 4. and 5. DoTs and Curse of the Elements
     for (const u of ups) {
       if (u.fact || u.sim === null) continue;
-      const missing = u.sim * part - u.fair;
+      const missing = u.sim * part - u.fair - (u.id === 'coe' ? num(A.otherCoe) * T : 0);   // another Warlock's counts too
       if (!(missing >= 1) || 100 * missing / T < 2) continue;
       let said = 'On the boss for ' + share(u.you, T) + ' of the fight; the sim: ' + share(u.sim, T);
       if (u.failed) said += '. ' + count(u.failed, 'One resisted or missed cast is', 'resisted or missed casts are') + ' not held against you';
@@ -435,7 +463,7 @@ function findFacts(A, record, sim, scale, ups) {
   if (!A.noDebuffs) for (const u of ups) {
     let warn = false;
     if (sim && !u.fact && u.sim !== null && A.dotsJudged) {
-      const missing = u.sim * part - u.fair;
+      const missing = u.sim * part - u.fair - (u.id === 'coe' ? num(A.otherCoe) * T : 0);
       const lost = u.id === 'coe' ? null : dotLoss(A, u, missing);   // a DoT that hardly pays is no reason for orange
       warn = missing >= 1 && 100 * missing / T >= 5 && (u.id !== 'coe' || coeJudged(A, u, record, sim)) && (lost === null || lost / T >= Math.max(1, 0.002 * A.dps));
     } else if (!sim && A.dotsJudged && !u.fact && u.id !== 'coe') {
@@ -547,10 +575,16 @@ export function evaluate(record, sim, SPELLS) {
   }
   if (sim) {
     n.push('The sim fights one target for the same time, without moving.');
+    const buffs = buffNote(record, sim);
+    if (buffs) n.push(buffs);
     if (A.bossDmg !== null && A.total > 0 && A.bossDmg < 0.95 * A.total) n.push(share(A.total - A.bossDmg, A.total) + ' of your damage was on other targets than the boss; it raises your number next to the sim.');
     if (sim.dur < 0.98 * T) n.push('A very long fight: the sim played ' + clock(sim.dur) + ' of it, its numbers are scaled up.');
     const coe = ups.find(u => u.id === 'coe');
-    if (A.dotsJudged && coe && coe.sim >= 0.05 * T && coe.you < 0.05 * T && !coeJudged(A, coe, record, sim)) n.push('You did not keep Curse of the Elements up (the sim does): fine if another Warlock did or you had another curse.');
+    if (A.dotsJudged && coe && coe.sim >= 0.05 * T && coe.you < 0.05 * T && !coeJudged(A, coe, record, sim)) {
+      n.push(A.otherCoe >= 0.5 ? 'Another Warlock kept Curse of the Elements on the boss, so it was not your job.'
+        : A.otherCoe !== null ? 'You did not keep Curse of the Elements up (the sim does): fine if you were to keep another curse.'
+        : 'You did not keep Curse of the Elements up (the sim does): fine if another Warlock did or you had another curse.');
+    }
     if (A.total > 0 && num(sim.petDmg) > 0 && !(A.pet > 0)) n.push('The log shows no damage of a demon of yours (the sim has one).');
   }
   if (num(record.skipped) > 0) n.push('Some lines of the log could not be read; the numbers may be a little off.');

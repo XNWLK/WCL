@@ -81,6 +81,14 @@ function bossesOf(rep, fight, hitIds, damageTo) {
   return { list: found.map((id) => ({ id, name: str(actor(id).name) })), guessed };
 }
 
+// Oil or stone on the weapon (slot 15, the 16th entry); else whatever item carries one.
+function weaponOf(list) {
+  const gear = arr(list).map((g, i) => (isObj(g) ? { slot: num(g.slot) ?? i, temp: num(g.temporaryEnchant) || null, perm: num(g.permanentEnchant) || null } : null)).filter(Boolean);
+  const hand = gear.find((g) => g.slot === 15);
+  const oiled = hand && hand.temp ? hand : gear.find((g) => g.temp) || hand;
+  return { temporaryEnchant: oiled ? oiled.temp : null, permanentEnchant: (hand && hand.perm) || (oiled ? oiled.perm : null) };
+}
+
 function combatantOf(rep, fight, player, list) {
   const from = (num(fight.runStart) ?? fight.start) - 10000;
   let best = null;
@@ -102,7 +110,7 @@ function combatantOf(rep, fight, player, list) {
     const id = num(a.ability) ?? num(a.abilityGameID) ?? (isObj(a.ability) ? num(a.ability.guid) : null) ?? num(a.guid) ?? num(a.id);
     if (id === null) continue;
     const known = rep.abilities.get(id);
-    auras.push({ id, name: str(a.name) || str(known && known.name) });
+    auras.push({ id, name: str(a.name) || str(known && known.name), stacks: num(a.stacks) ?? 1 });
   }
   const stats = {};
   for (const [k, v] of Object.entries(best)) {
@@ -113,11 +121,12 @@ function combatantOf(rep, fight, player, list) {
   // Forever: talents is empty, talentTree holds [{id, rank, nodeID}]
   const filled = (v) => isObj(v) && Object.keys(v).length > 0;
   const talents = filled(best.talents) ? best.talents : filled(best.talentTree) ? best.talentTree : best.talents ?? best.talentTree ?? null;
-  return { ts: best.timestamp, info: { gear, talents, specID: num(best.specID), auras, stats } };
+  return { ts: best.timestamp, aurasKnown: Array.isArray(best.auras), weapon: weaponOf(best.gear), info: { gear, talents, specID: num(best.specID), auras, stats } };
 }
 
 // ---- main ----
 // events: {casts, damage, debuffs, buffs, deaths, enemyDeaths, combatant}: raw lists, they may reach beyond the fight.
+// buffs reach back to the start of a dungeon run. bossDebuffs (null = not known): the raid's debuffs on enemies, debuffIds: which ones.
 export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   const SPELLS = deps.SPELLS || {};
   const known = new Map(); // id + name -> spell key or null
@@ -169,7 +178,9 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   const allDebuffs = slice(events.debuffs, debuffTypes);
   const debuffEvents = allDebuffs.filter((e) => sourceOf(e) === player.id);
   const buffTypes = new Set(['applybuff', 'refreshbuff', 'removebuff', 'applybuffstack', 'removebuffstack', 'applydebuff', 'refreshdebuff', 'removedebuff', 'applydebuffstack', 'removedebuffstack']);
-  const buffEvents = slice(events.buffs, buffTypes).filter((e) => targetOf(e) === player.id && /buff/.test(e.type) && !/debuff/.test(e.type));
+  const buffFrom = (num(fight.runStart) ?? fight.start) - 5000;
+  const buffEvents = [...arr(events.buffs).filter((e) => validEvent(e) && e.timestamp >= buffFrom && e.timestamp < fight.start - PRE_SEC * 1000 && buffTypes.has(e.type)), ...slice(events.buffs, buffTypes)]
+    .filter((e) => targetOf(e) === player.id && !/debuff/.test(e.type)).sort((a, b) => a.timestamp - b.timestamp);
   const deathTimes = slice(events.deaths, new Set(['death'])).filter((e) => targetOf(e) === player.id && e.timestamp >= fight.start).map(timeOf);
   const enemyDeaths = slice(events.enemyDeaths, new Set(['death'])).filter((e) => e.timestamp >= fight.start);
 
@@ -501,31 +512,99 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     return c.end >= 0 || !t || friendly(t.id) || !enemyIds.size || enemyIds.has(t.id);
   });
 
-  // ---- buffs on the player ----
+  // ---- buffs on the player: the list at the start of the pull (or of the dungeon run) and everything since ----
   const combatant = combatantOf(rep, fight, player, events.combatant);
   const buffMap = new Map();
   const buffFor = (id, name) => {
-    if (!buffMap.has(id)) buffMap.set(id, { id, name, key: ownKey(id, name), intervals: [], open: null });
+    if (!buffMap.has(id)) buffMap.set(id, { id, name, key: ownKey(id, name), intervals: [], open: null, seen: false, stacks: 1, most: 1 });
     return buffMap.get(id);
   };
-  if (combatant && Math.abs(combatant.ts - fight.start) <= 5000) for (const a of combatant.info.auras) buffFor(a.id, a.name).open = 0;
+  let listed = !combatant;
+  const takeList = () => {
+    listed = true;
+    for (const a of combatant.info.auras) {
+      const b = buffFor(a.id, a.name);
+      b.seen = true;
+      b.stacks = Math.max(1, a.stacks);
+      if (b.open === null) b.open = -Infinity;
+    }
+  };
   for (const e of buffEvents) {
-    const id = abilityOf(e);
+    if (!listed && e.timestamp >= combatant.ts) takeList();
     const t = timeOf(e);
-    const fresh = !buffMap.has(id);
-    const b = buffFor(id, abilityName(e));
+    const b = buffFor(abilityOf(e), abilityName(e));
+    const first = !b.seen;
+    b.seen = true;
     if (e.type === 'removebuff') {
       if (b.open !== null) b.intervals.push({ start: b.open, end: t });
-      else if (fresh) b.intervals.push({ start: 0, end: t });
+      else if (first) b.intervals.push({ start: -Infinity, end: t }); // it was up from the start
       b.open = null;
-    } else if (b.open === null) b.open = e.type === 'applybuff' || !fresh ? t : 0;
+      b.stacks = 1;
+    } else {
+      if (b.open === null) b.open = e.type === 'applybuff' || !first ? t : -Infinity;
+      if (num(e.stack) !== null) b.stacks = Math.max(1, e.stack);
+    }
+    if (t <= 0) b.most = b.stacks; else b.most = Math.max(b.most, b.stacks);
   }
+  if (!listed) takeList();
+  const share = (intervals) => round(Math.min(1, intervals.reduce((sum, iv) => sum + iv.end - iv.start, 0) / dur));
   const buffs = [];
+  const auras = { known: !!combatant && combatant.aurasKnown, at: null, list: [] };
+  if (auras.known) auras.at = Math.abs(combatant.ts - fight.start) <= 5000 ? 'pull' : 'run';
   for (const b of buffMap.values()) {
     if (b.open !== null) b.intervals.push({ start: b.open, end: dur });
     const intervals = clip(b.intervals);
-    if (intervals.length) buffs.push({ id: b.id, name: b.name, key: b.key, intervals });
+    if (!intervals.length) continue;
+    buffs.push({ id: b.id, name: b.name, key: b.key, intervals });
+    auras.list.push({ id: b.id, name: b.name, share: share(intervals), atPull: intervals[0].start === 0, stacks: Math.max(b.most, b.stacks) });
   }
+
+  // ---- debuffs on the boss, by anyone ----
+  const bossDebuffs = { known: Array.isArray(events.bossDebuffs), list: [] };
+  const main = mainTarget();
+  function mainTarget() {
+    const sums = new Map();
+    for (const d of dmg) if (d.target && d.target.boss) sums.set(place(d.target), (sums.get(place(d.target)) || 0) + d.amount);
+    if (sums.size) return [...sums].sort((a, b) => b[1] - a[1])[0][0];
+    return bosses.list.length ? bosses.list[0].id + ':1' : null;
+  }
+  const onBoss = new Map();
+  for (const e of slice(events.bossDebuffs, debuffTypes)) {
+    const target = targetFor(e);
+    if (!target || place(target) !== main) continue;
+    const id = abilityOf(e);
+    const t = timeOf(e);
+    if (!onBoss.has(id)) onBoss.set(id, { id, name: abilityName(e), intervals: [], open: null, by: new Set(), seen: false, mine: false, other: false });
+    const d = onBoss.get(id);
+    const who = sourceOf(e);
+    const first = !d.seen;
+    d.seen = true;
+    if (who === player.id || petIds.has(who)) d.mine = true; else d.other = true;
+    if (e.type === 'removedebuff') {
+      if (d.by.has(who)) d.by.delete(who); else d.by.clear(); // a debuff several players share comes off at once
+      if (d.by.size) continue;
+      if (d.open !== null) d.intervals.push({ start: d.open, end: t });
+      else if (first) d.intervals.push({ start: 0, end: t });
+      d.open = null;
+    } else if (e.type !== 'removedebuffstack' || d.open === null) {
+      if (d.open === null) d.open = e.type === 'applydebuff' || !first ? t : 0;
+      if (e.type === 'applydebuff' || !d.by.size) d.by.add(who);
+    }
+  }
+  for (const d of onBoss.values()) {
+    if (d.open !== null) d.intervals.push({ start: d.open, end: dur });
+    const intervals = clip(d.intervals);
+    if (intervals.length) bossDebuffs.list.push({ id: d.id, name: d.name, share: share(intervals), mine: d.mine, other: d.other });
+  }
+  const isCoe = (id, name) => keyOf(id, name) === 'curseOfElements';
+  if (bossDebuffs.known) {
+    if (bossDebuffs.list.some((d) => d.other && isCoe(d.id, d.name))) otherCoe = true;
+    else if (otherCoe === null && arr(events.debuffIds).some((id) => isCoe(id, ''))) otherCoe = false;
+  }
+
+  // ---- potions, runes, trinkets: instant casts that are none of the Warlock's spells ----
+  const used = finalCasts.filter((c) => c.key === null && c.instant && c.id > 0).map((c) => ({ id: c.id, name: c.name, t: c.t }));
+  const weapon = combatant ? combatant.weapon : { temporaryEnchant: null, permanentEnchant: null };
 
   // ---- totals ----
   const totals = { damage: 0, own: 0, pet: 0, boss: 0, byKey: {} };
@@ -565,6 +644,6 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     dur, start: fight.start, size: fight.size, bossPct: fight.bossPct,
     player: { id: player.id, name: str(player.name), server: str(player.server) },
     pets, bosses: bosses.list, warlocks, otherCoe, noCasts, debuffsRebuilt, skipped, casts: finalCasts, dmg, debuffs, buffs, mana, deaths,
-    combatant: combatant ? combatant.info : null, totals, dps: totals.damage / dur, warnings,
+    combatant: combatant ? combatant.info : null, auras, bossDebuffs, used, weapon, totals, dps: totals.damage / dur, warnings,
   };
 }

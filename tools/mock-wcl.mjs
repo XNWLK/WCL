@@ -36,12 +36,15 @@ function rand(seed) {                                         // small repeatabl
 
 // ---------- one sim fight → a list of actions (cast + what came of it) ----------
 const simCache = new Map();
-export function simFight({ build, dur, seed, targets }) {
-  const id = [build, dur, seed, targets || 1].join('|');
+export function simFight({ build, dur, seed, targets, set }) {
+  const id = [build, dur, seed, targets || 1, set ? JSON.stringify(set) : ''].join('|');
   if (simCache.has(id)) return simCache.get(id);
   const WL = loadWL(), b = WL.BUILDS.find((x) => x.key === build);
   if (!b) throw new Error('no build ' + build);
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
+  if (set) {
+    for (const [part, keys] of [['buffs', set.buffs], ['consumables', set.cons], ['debuffs', set.debuffs]]) for (const k of Object.keys(cfg[part])) cfg[part][k].on = keys.includes(k);
+  }
   if (targets > 1) { cfg.fight.targets = targets; cfg.fight.multiDot = true; }
   const r = WL.simulateOnce(b, 'orc', cfg, { seed, duration: dur, log: true });
   const out = { build: b, r, dur, actions: [], pet: [], self: [], petKind: b.pet || null };
@@ -91,6 +94,13 @@ export function simFight({ build, dur, seed, targets }) {
   simCache.set(id, out);
   return out;
 }
+// what is up: sim keys. The usual set = the sim's page defaults.
+export function usualSet() {
+  const WL = loadWL(), D = WL.DEFAULT_CONFIG;
+  return { buffs: WL.PAGE_BUFFS_ON.slice(), cons: WL.PAGE_CONSUMABLES_ON.slice(), debuffs: Object.keys(D.debuffs).filter((k) => D.debuffs[k].on) };
+}
+export const NOTHING = { buffs: [], cons: ['buildOil'], debuffs: [] };   // the own stone is no one else's business
+const less = (set, ...keys) => ({ buffs: set.buffs.filter((k) => !keys.includes(k)), cons: set.cons.filter((k) => !keys.includes(k)), debuffs: set.debuffs.filter((k) => !keys.includes(k)) });
 const clone = (f) => Object.assign({}, f, { actions: f.actions.map((a) => Object.assign({}, a, { hit: a.hit && Object.assign({}, a.hit), ticks: a.ticks.map((t) => Object.assign({}, t)) })), pet: f.pet.map((p) => Object.assign({}, p)), self: f.self.slice() });
 
 // ---------- mistakes ----------
@@ -166,8 +176,17 @@ export const MISTAKES = {
 const PET_NAMES = { imp: 'Zaltip', succubus: 'Veritha', felhunter: 'Grimvosh', voidwalker: 'Thogmar' };
 const PET_GAME = { imp: 416, succubus: 1863, felhunter: 417, voidwalker: 1860 };
 const PET_SPELL = { firebolt: [11763, 'Firebolt', 4], lashOfPain: [11780, 'Lash of Pain', 32], melee: [1, 'Melee', 1], brand: [1293697, 'Demonic Brand', 32] };
-const USES = { 'Blood Fury': [20572, 'Blood Fury'], 'Major Spellblasting Potion': [1250937, 'Major Spellblasting Potion'], 'Demonic / Dark Rune': [16666, 'Demonic Rune'], 'Weakness Analyzer': [1272438, 'Weakness Analyzer'] };
-const AURAS = { bloodFury: [20572, 'Blood Fury'], spPotion: [1250937, 'Major Spellblasting Potion'], shadowTrance: [17941, 'Shadow Trance'], 'tr:trinket2': [1272438, 'Weakness Analyzer'], decimation: [440873, 'Decimation'], amplifyCurse: [18288, 'Amplify Curse'] };
+const USES = { 'Blood Fury': [20572, 'Blood Fury'], 'Major Spellblasting Potion': [1251932, 'Major Spellblasting Potion'], 'Demonic / Dark Rune': [16666, 'Demonic Rune'], 'Weakness Analyzer': [1272438, 'Weakness Analyzer'] };
+const AURAS = { bloodFury: [20572, 'Blood Fury'], spPotion: [1251932, 'Major Spellblasting Potion'], shadowTrance: [17941, 'Shadow Trance'], 'tr:trinket2': [1272438, 'Weakness Analyzer'], decimation: [440873, 'Decimation'], amplifyCurse: [18288, 'Amplify Curse'] };
+// how the buffs of other people and your consumables look in a log: [spell, name]
+export const BUFF_AURAS = {
+  arcaneIntellect: [23028, 'Arcane Brilliance'], markOfTheWild: [21850, 'Gift of the Wild'], fortitude: [21564, 'Prayer of Fortitude'], divineSpirit: [27681, 'Prayer of Spirit'],
+  blessingOfKings: [25898, 'Greater Blessing of Kings'], concentrationAura: [19746, 'Concentration Aura'], blessingOfWisdom: [25918, 'Greater Blessing of Wisdom'], manaSpring: [10494, 'Mana Spring'],
+  moonkinAura: [24907, 'Moonkin Aura'], flaskSupremePower: [17628, 'Supreme Power'], greaterArcaneElixir: [17539, 'Greater Arcane Elixir'], shadowPower: [11474, 'Shadow Power'], firePower: [7844, 'Fire Power'],
+  elixirOwl: [1250940, 'Elixir of the Owl'], elixirSages: [1250941, 'Elixir of Sages'], greaterMageblood: [1250948, 'Greater Mageblood Elixir'], bakedSalmon: [1249520, 'Well Fed'],
+};
+const WEAPON = { wizardOil: 2627, brilliantWizardOil: 2628 };
+const BOSS_AURAS = { sunderArmor: [11597, 'Sunder Armor'], faerieFire: [9907, 'Faerie Fire'], judgementOfWisdom: [20355, 'Judgement of Wisdom'], curseOfRecklessness: [11717, 'Curse of Recklessness'], coeOther: [1311680, 'Curse of the Elements'] };
 const DEBUFF_AURAS = { isb: [17800, 'Shadow Vulnerability'], brand: [1293696, 'Demonic Brand'] };
 
 export class Report {
@@ -209,6 +228,7 @@ export class Report {
       for (const p of t.pets) pets.add(p);
       this.truth.push(t);
     }
+    if (opt.casters.length && opt.others && opt.others.length) this.bossDebuffs(opt.casters[0].set || usualSet(), { start, end, id, bosses, others: opt.others, coeBy: opt.coeBy });
     if (opt.background) this.background(opt.background, { start, end, id, boss: bosses[0], players, noCasts: opt.noCasts });
     this.now = Math.max(this.now, end);
     this.report.endTime = this.report.startTime + this.now + 5000;
@@ -224,12 +244,44 @@ export class Report {
     return f;
   }
 
+  bossDebuffs(set, { start, end, id, bosses, others, coeBy }) {
+    set.debuffs.forEach((k, i) => {
+      const a = BOSS_AURAS[k]; if (!a) return;
+      const src = k === 'coeOther' && coeBy ? coeBy : others[i % others.length];
+      for (const b of bosses) {
+        const base = { sourceID: src.id, targetID: b.id, abilityGameID: this.ability(a[0], a[1], 1), fight: id }, t = start + 300 + 200 * i;
+        this.events.push(Object.assign({ timestamp: t, type: 'applydebuff' }, base));
+        if (k === 'sunderArmor') for (let n = 2; n <= 5; n++) this.events.push(Object.assign({ timestamp: t + 400 * n, type: 'applydebuffstack', stack: n }, base));
+        for (let x = t + 20000; x < end - 1000; x += 20000) this.events.push(Object.assign({ timestamp: x, type: 'refreshdebuff' }, base));
+        this.events.push(Object.assign({ timestamp: end, type: 'removedebuff' }, base));
+      }
+    });
+  }
+  // the buffs a Warlock has: [[spell, name]], own ones first
+  auraList(c) {
+    const set = c.set || usualSet(), l = [[11735, 'Demon Armor']];
+    for (const k of set.buffs.concat(set.cons, Object.keys(c.fade || {}).filter((x) => !set.buffs.includes(x) && !set.cons.includes(x)))) if (BUFF_AURAS[k]) l.push(BUFF_AURAS[k]);
+    const b = loadWL().BUILDS.find((x) => x.key === c.build), SAC = { imp: [18789, 'Burning Wish'], succubus: [18791, 'Touch of Shadow'] };
+    if (b && SAC[b.sacrifice]) l.push(SAC[b.sacrifice]);
+    return l.concat(c.auras || []);
+  }
+
   // A dungeon run: one report fight, the pulls inside it. Forever runs come like this.
   dungeon({ name, pulls, casters, others = [], gap = 20000 }) {
     const id = this.nextFight++, start = (this.now += gap), parent = { id }, list = [];
     const allPets = new Set();
+    casters.forEach((c) => {
+      if (c.combatant === false) return;
+      this.events.push(Object.assign({ timestamp: start, fight: id }, this.combatant(Object.assign({}, c, pulls[0].set ? { set: pulls[0].set } : {}), loadWL().BUILDS.find((b) => b.key === c.build), c.player)));
+    });
     pulls.forEach((p, i) => {
-      const info = this.fight(Object.assign({ casters: casters.map((c, k) => Object.assign({}, c, { seed: c.seed + i * 17 + k, noCasts: !!p.noCasts })), others, gap: 15000, parent, pullId: i + 1 }, p));
+      const before = i && pulls[i - 1].set, now = p.set;
+      if (i && (before || now)) casters.forEach((c) => {
+        const A = this.auraList(Object.assign({}, c, { set: before || c.set })), B = this.auraList(Object.assign({}, c, { set: now || c.set })), at = this.now + 4000;
+        for (const x of A) if (!B.some((y) => y[0] === x[0])) this.events.push({ timestamp: at, type: 'removebuff', sourceID: c.player.id, targetID: c.player.id, abilityGameID: this.ability(x[0], x[1], 1), fight: id });
+        for (const x of B) if (!A.some((y) => y[0] === x[0])) this.events.push({ timestamp: at + 1000, type: 'applybuff', sourceID: c.player.id, targetID: c.player.id, abilityGameID: this.ability(x[0], x[1], 1), fight: id });
+      });
+      const info = this.fight(Object.assign({ casters: casters.map((c, k) => Object.assign({}, c, p.set ? { set: p.set } : {}, { seed: c.seed + i * 17 + k, noCasts: !!p.noCasts, combatant: false })), others, gap: 15000, parent, pullId: i + 1 }, p));
       info.pets.forEach((x) => allPets.add(x));
       for (let n = 0; n < (p.times || 1); n++) list.push({ id: i + 1, name: info.name, encounterID: info.encounterID, kill: p.trash ? null : info.kill, startTime: info.startTime, endTime: info.endTime, x: 10 * i, y: 5, boundingBox: { minX: 0, maxX: 10, minY: 0, maxY: 10 }, maps: [{ id: 1 }],
         enemyNPCs: info.npcs.map((n) => ({ id: n.id, gameID: n.gameID, minimumInstanceID: 1, maximumInstanceID: n.instanceCount, minimumInstanceGroupID: 1, maximumInstanceGroupID: 1 })) });
@@ -244,7 +296,7 @@ export class Report {
 
   // Everything one Warlock does in one fight, as API events. Returns what really happened (for the tests).
   playerEvents({ c, start, end, dur, id, bosses, add, kill, name }) {
-    const rnd = rand(c.seed * 7919 + id), f = clone(simFight({ build: c.build, dur: Math.max(20, dur), seed: c.seed, targets: c.simTargets || 1 }));
+    const rnd = rand(c.seed * 7919 + id), f = clone(simFight({ build: c.build, dur: Math.max(20, dur), seed: c.seed, targets: c.simTargets || 1, set: c.set }));
     f.dur = dur; f.truth = {}; f.deaths = [];
     if (c.mistake) [].concat(c.mistake).forEach((m) => MISTAKES[m](f, rnd));
     const me = c.player, pet = f.petKind ? this.petOf(me, f.petKind) : null, ev = [];
@@ -329,7 +381,9 @@ export class Report {
       push(d.t, { type: 'death', sourceID: bosses[0].id, targetID: me.id, abilityGameID: 0, killerID: bosses[0].id, killingAbilityGameID: 1 });
       push(d.until, { type: 'resurrect', sourceID: (c.healer || me).id, targetID: me.id, abilityGameID: this.ability(20773, 'Redemption', 2) });
     }
-    if (c.combatant !== false) push(0, this.combatant(c, f, me));
+    // buffs that fade (their part of the fight)
+    for (const [k, part] of Object.entries(c.fade || {})) push(dur * part, { type: 'removebuff', sourceID: me.id, targetID: me.id, abilityGameID: this.ability(BUFF_AURAS[k][0], BUFF_AURAS[k][1], 1) });
+    if (c.combatant !== false) push(0, this.combatant(c, f.build, me));
     // order as in a log: by time, a cast before its damage
     // order: at one moment the cast that ends comes before the next one that begins (default), or after it (beginFirst)
     const rank = { combatantinfo: 0, removedebuff: 1, removebuff: 1, cast: 2, applybuff: 4, applydebuff: 4, refreshdebuff: 4, damage: 5, begincast: this.beginFirst ? 1 : 6, death: 7, resurrect: 8 };
@@ -339,19 +393,21 @@ export class Report {
     for (const e of ev) this.events.push(e);
     return truth;
   }
-  combatant(c, f, me) {
+  combatant(c, build, me) {
     const WL = loadWL(), G = (WL.PRE_BIS_GEAR && WL.PRE_BIS_GEAR[c.build]) || { slots: {}, enchants: {} };
     const order = ['head', 'neck', 'shoulder', 'shirt', 'chest', 'waist', 'legs', 'feet', 'wrist', 'hands', 'finger1', 'finger2', 'trinket1', 'trinket2', 'back', 'mainHand', 'offHand', 'ranged', 'tabard'];
     const gear = order.map((s) => { const id = G.slots[s] || 0, g = { id, quality: id ? 3 : 0, itemLevel: id ? 60 : 0, bonusIDs: [] }, e = G.enchants[s]; if (e && e.id) g.permanentEnchant = e.id; return g; });
+    const oil = (c.set || usualSet()).cons.map((k) => WEAPON[k]).find(Boolean), weapon = gear[order.indexOf('mainHand')];
+    if (oil && weapon.id) weapon.temporaryEnchant = oil;
     // the real points of the build, one entry per talent: nodeID = the talent's number, id = the spell it teaches
     let left = c.points || 99;
     const tree = [];
-    for (const k of Object.keys(f.build.talents || {})) {
-      const t = WL.TALENT_BY_KEY[k], rank = Math.min(left, f.build.talents[k]);
+    for (const k of Object.keys(build.talents || {})) {
+      const t = WL.TALENT_BY_KEY[k], rank = Math.min(left, build.talents[k]);
       if (t && rank > 0) { tree.push({ id: 100000 + t.wid, rank, nodeID: t.wid }); left -= rank; }
     }
     return { type: 'combatantinfo', sourceID: me.id, gear: c.noGear ? [] : gear, talents: [], talentTree: tree, pvpTalents: [], specID: 1455, faction: 1, expansion: 'forever',
-      auras: [{ source: me.id, ability: this.ability(11735, 'Demon Armor', 32), stacks: 1, icon: 'spell_shadow_ragingscream.jpg', name: 'Demon Armor' }, { source: me.id, ability: this.ability(17628, 'Supreme Power', 1), stacks: 1, icon: 'inv_potion_41.jpg', name: 'Supreme Power' }],
+      auras: this.auraList(c).map(([id, name]) => ({ source: me.id, ability: this.ability(id, name, 1), stacks: 1, icon: 'inv_misc_questionmark.jpg', name })),
       strength: 60, agility: 60, stamina: 220, intellect: 260, spirit: 160, dodge: 0, parry: 0, block: 0, armor: 900, critSpell: 8, hasteSpell: 0, hitSpell: 7, mastery: 0, leech: 0, speed: 0 };
   }
   // Other people's events (raiders, the boss): they must not get into the Warlock's numbers.
@@ -385,7 +441,7 @@ function raidWith(rep, names = ['Voidella']) {
 function oneFight(o = {}) {
   const rep = new Report(o.report || {}), { locks, others } = raidWith(rep, o.names);
   rep.fight(Object.assign({ name: 'Training Boss', encounterID: 60001, dur: 150, kill: true, others, background: 120,
-    casters: [{ player: locks[0], build: o.build || BUILDS[0], seed: o.seed || 5, mistake: o.mistake, simTargets: o.simTargets, healer: others[1], aura: !!(o.fight && o.fight.aura) }] }, o.fight || {}));
+    casters: [{ player: locks[0], build: o.build || BUILDS[0], seed: o.seed || 5, mistake: o.mistake, simTargets: o.simTargets, set: o.set, fade: o.fade, auras: o.auras, combatant: o.combatant, healer: others[1], aura: !!(o.fight && o.fight.aura) }] }, o.fight || {}));
   return rep.done();
 }
 export const SCENARIOS = {
@@ -451,6 +507,35 @@ export const SCENARIOS = {
   wwwLink: { text: 'A www link to a Forever report', host: 'www', make: () => oneFight({ build: 'wrack_ds' }) },
   foreverLink: { text: 'A forever link to a Classic Era report', host: 'forever', make: () => classicEra() },
   retAura: { text: 'Retribution Aura among the damage', make: () => oneFight({ build: 'wrack_ds', fight: { aura: true } }) },
+  raidBuffed: { text: 'Fully raid-buffed, everything in the log', builds: true, make: (b) => oneFight({ build: b, seed: 12, set: usualSet() }) },
+  unbuffed: {
+    text: 'A dungeon of five, nobody buffs', builds: true, make(b) {
+      const rep = new Report({ title: 'Dungeon run', zone: { id: 901, name: 'Dungeons' } }), { locks, others } = raidWith(rep);
+      rep.dungeon({ name: 'Training Halls', others: others.slice(0, 4), casters: [{ player: locks[0], build: b, seed: 30, set: NOTHING }],
+        pulls: [{ name: 'First Trainer', encounterID: 61001, dur: 90 }, { name: 'Last Trainer', encounterID: 61003, dur: 120 }] });
+      return rep.done();
+    },
+  },
+  fading: { text: 'Two buffs fade, at 30% and at 70%', make: () => oneFight({ build: 'destro_incin_ds', set: less(usualSet(), 'flaskSupremePower'), fade: { flaskSupremePower: 0.3, greaterArcaneElixir: 0.7 } }) },
+  runStart: {
+    text: "Combatant info at the run's start only, the flask is gone at the last pull", make() {
+      const rep = new Report({ title: 'Dungeon run', zone: { id: 901, name: 'Dungeons' } }), { locks, others } = raidWith(rep);
+      const one = { buffs: ['arcaneIntellect', 'fortitude'], cons: ['buildOil', 'flaskSupremePower'], debuffs: [] }, two = { buffs: ['arcaneIntellect', 'fortitude', 'blessingOfKings'], cons: ['buildOil'], debuffs: [] };
+      rep.dungeon({ name: 'Training Halls', others: others.slice(0, 4), casters: [{ player: locks[0], build: 'destro_incin_ds', seed: 30, set: one }],
+        pulls: [{ name: 'First Trainer', encounterID: 61001, dur: 60, set: one }, { name: 'Training Trash', trash: true, dur: 25, set: one }, { name: 'Last Trainer', encounterID: 61003, dur: 90, set: two }] });
+      return rep.done();
+    },
+  },
+  noInfo: { text: 'No combatant info at all', make: () => oneFight({ build: 'wrack_ds', combatant: false }) },
+  otherCoe: {
+    text: "Another Warlock keeps Curse of the Elements up", make() {
+      const rep = new Report(), { locks, others } = raidWith(rep, ['Voidella', 'Schattolas']), U = usualSet(), set = Object.assign({}, U, { debuffs: U.debuffs.concat('coeOther') });
+      rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 150, others: others.concat(locks[1]), coeBy: locks[1], casters: [{ player: locks[0], build: 'destro_incin_ds', seed: 5, set }] });
+      return rep.done();
+    },
+  },
+  worldBuff: { text: 'A buff the sim does not know', make: () => oneFight({ build: 'wrack_ds', auras: [[1304678, 'Might of Stormwind'], [1304594, "Warchief's Blessing"], [11390, 'Arcane Elixir'], [3593, 'Elixir of Fortitude'], [1400001, '<b>Blessing</b> of the Training Dummy']] }) },
+  filterRefused: { text: 'The API refuses every filter', opt: { refuseFilter: true }, make: () => oneFight({ build: 'destro_incin_ds' }) },
   noWarlock: { text: 'No Warlock in the report', make() { const rep = new Report(); const others = OTHER.map(([n, c]) => rep.player(n, c)); rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 60, others, casters: [], background: 100 }); return rep.done(); } },
   noBoss: { text: 'Trash only', make() { const rep = new Report(), { locks, others } = raidWith(rep); rep.fight({ name: 'Training Trash', trash: true, dur: 40, others, casters: [{ player: locks[0], build: BUILDS[0], seed: 3 }] }); return rep.done(); } },
   empty: { text: 'A report without fights', make() { const rep = new Report(); rep.player('Voidella'); return rep.done(); } },

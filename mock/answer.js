@@ -5,7 +5,7 @@
 // makeAnswer(sets, opt) -> fetchFn(url, init) -> Promise<Response>
 //   sets: { code: { game, report, gameVersion, events } }
 //     report = the raw report object (code, title, startTime, fights, masterData, ...), events = raw API events sorted by time.
-//   opt: { auraHolder: sourceID of aura lists is the carrier, looseAuras: debuff lists ignore sourceID, stuck: the continuation never moves, pageSize: max events in a page (2000), emptyPages: answer some pages empty with a continuation,
+//   opt: { auraHolder: sourceID of aura lists is the carrier, looseAuras: debuff lists ignore sourceID, refuseFilter: an error for every filterExpression, stuck: the continuation never moves, pageSize: max events in a page (2000), emptyPages: answer some pages empty with a continuation,
 //          petsInPlayer: a player's events also hold his pets' events (default true), delay: ms, points: rate points used so far,
 //          fail: (info) -> null | {status, body, html, throw, errors, data}, strict: check fields and arguments }
 // Every request is kept in fetchFn.calls; everything the real API would refuse in fetchFn.problems.
@@ -319,6 +319,7 @@ export function makeAnswer(sets, opt = {}) {
       v = set.report; Object.defineProperty(v, '__set', { value: set, enumerable: false, configurable: true });
     } else if (typeName === 'Report' && f.name === 'events') {
       if (obj.archiveStatus && obj.archiveStatus.isArchived && !obj.archiveStatus.isAccessible) { st.errors.push({ message: 'This report has been archived. You must have a subscription to view it.', path }); return null; }
+      if (opt.refuseFilter && args.filterExpression) { st.errors.push({ message: 'Invalid filter expression.', path }); return null; }
       v = answerEvents(obj.__set, args, opt, st);
     } else if (typeName === 'Report' && f.name === 'fights') {
       v = obj.fights;

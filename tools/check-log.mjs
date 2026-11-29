@@ -5,9 +5,12 @@ import * as config from '../js/config.js';
 import * as auth from '../js/auth.js';
 import { parseLink, pickFights, gameOfHost } from '../js/links.js';
 import { makeApi, ApiError, OVERVIEW_QUERY, EVENTS_QUERY } from '../js/api.js';
-import { loadReport, loadRecords } from '../js/report.js';
+import { loadReport, loadRecords as loadRecordsWith } from '../js/report.js';
 import { buildRecord } from '../js/record.js';
+import * as spellData from '../js/spells.js';
 
+// without the raid's debuffs, which have their own checks
+const loadRecords = (api, rep, fights, id, onProgress) => loadRecordsWith(api, rep, fights, id, onProgress, { ...spellData, DEBUFF_IDS: [] });
 let passed = 0;
 let failed = 0;
 let group = '';
@@ -583,7 +586,7 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   const info = { timestamp: at(0), type: 'combatantinfo', sourceID: 1, fight: 2, gear: [{ id: 16929, itemLevel: 76, permanentEnchant: 2588 }, { id: 0 }, null, { id: 18814, slot: 1, itemLevel: 78 }], talents: [{ id: 7 }, { id: 0 }, { id: 44 }], auras: [{ source: 1, ability: 25290, name: 'Blessing of Wisdom' }, { ability: 23768, stacks: 1 }, null, {}], intellect: 300, critSpell: 120, constructor: 5, specID: 3, __x: 4 };
   const r = rec({ combatant: [{ ...info, sourceID: 2, gear: [] }, info, { ...info, timestamp: at(900), gear: [] }], buffs: [ev(5, 'removebuff', 23768, { targetID: 1, sourceID: 3 }), ev(10, 'applybuff', 17941, { targetID: 1 }), ev(14, 'removebuff', 17941, { targetID: 1 }), ev(20, 'removebuff', 28200, { targetID: 1 }), ev(30, 'refreshbuff', 17941, { targetID: 1 }), ev(10, 'applybuff', 11, { targetID: 2 })] });
   same(r.combatant.gear, [{ slot: 0, id: 16929, enchant: 2588, ilvl: 76 }, { slot: 1, id: 18814, enchant: null, ilvl: 78 }], 'gear');
-  same([r.combatant.talents, r.combatant.auras, r.combatant.stats], [[{ id: 7 }, { id: 0 }, { id: 44 }], [{ id: 25290, name: 'Blessing of Wisdom' }, { id: 23768, name: '' }], { intellect: 300, critSpell: 120 }], 'talents, auras, stats');
+  same([r.combatant.talents, r.combatant.auras, r.combatant.stats], [[{ id: 7 }, { id: 0 }, { id: 44 }], [{ id: 25290, name: 'Blessing of Wisdom', stacks: 1 }, { id: 23768, name: '', stacks: 1 }], { intellect: 300, critSpell: 120 }], 'talents, auras, stats');
   same(r.combatant.specID, 3, 'spec');
   const tree = [{ id: 130621, rank: 5, nodeID: 105891 }, { id: 130622, rank: 1, nodeID: 105892 }];
   const talentsOf = (more) => rec({ combatant: [{ ...info, ...more }] }).combatant.talents;
@@ -594,6 +597,60 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   ok(!r.buffs.some((x) => x.id === 11), 'other players\' buffs are left out');
   ok(!r.warnings.some((w) => /gear/.test(w)) && rec({}).warnings.some((w) => /gear/.test(w)), 'missing gear is said');
 }
+{ // auras, weapon, used
+  const comb = (t, auras, more = {}) => ({ timestamp: t, type: 'combatantinfo', sourceID: 1, fight: 2, gear: [], auras, ...more });
+  const A = (ability, name, stacks = 1) => ({ source: 3, ability, stacks, icon: 'x', name });
+  const bf = (t, type, id, more) => ({ timestamp: t, type, sourceID: 3, targetID: 1, abilityGameID: id, fight: 2, ...more });
+  let r = rec({ combatant: [comb(at(0), [A(1, 'Full'), A(2, 'Fades'), A(3, 'Stacks', 5), A(4, 'Gone')])], buffs: [bf(at(15), 'removebuff', 2), bf(at(30), 'applybuff', 5), bf(at(10), 'removebuff', 6), bf(at(12), 'applybuff', 6), bf(at(20), 'refreshbuff', 7), bf(at(-4), 'applybuff', 8), bf(at(-4), 'removebuff', 9), bf(at(0), 'removebuff', 4), bf(at(40), 'applybuffstack', 5, { stack: 3 }), bf(at(1), 'applybuff', 99, { targetID: 2 })] });
+  same([r.auras.known, r.auras.at], [true, 'pull'], 'auras from the pull');
+  same(r.auras.list.map((a) => [a.id, a.share, a.atPull, a.stacks]).sort((a, b) => a[0] - b[0]), [[1, 1, true, 1], [2, 0.25, true, 1], [3, 1, true, 5], [5, 0.5, false, 3], [6, 0.967, true, 1], [7, 1, true, 1], [8, 1, true, 1]], 'share, at the pull, stacks');
+  same(r.auras.list.find((a) => a.id === 1).name, 'Full', 'aura name');
+  r = rec({ buffs: [bf(at(15), 'removebuff', 2)] });
+  same([r.auras, r.weapon], [{ known: false, at: null, list: [{ id: 2, name: '', share: 0.25, atPull: true, stacks: 1 }] }, { temporaryEnchant: null, permanentEnchant: null }], 'no combatant info');
+  same(rec({ combatant: [comb(at(0), [])] }).auras, { known: true, at: 'pull', list: [] }, 'no buffs at all is known');
+  same([rec({ combatant: [comb(at(0), undefined)] }).auras, rec({ combatant: [comb(at(0), 'x')] }).auras.known], [{ known: false, at: null, list: [] }, false], 'combatant info without a list');
+  ok(rec({ combatant: [comb(at(0), [A(1, '__proto__'), A('x', 'y'), null, 5, { ability: 2, stacks: 'many' }])] }).auras.list.length === 2, 'odd auras');
+  // a dungeon run: the list comes once, at the first boss pull or at the run's start
+  const [one, two] = [rep.fights[2], rep.fights[3]];
+  const run = [bf(205000, 'applybuff', 10), bf(252000, 'removebuff', 2), bf(260000, 'applybuff', 11), bf(285000, 'removebuff', 11), bf(285000, 'applybuff', 12), bf(290000, 'removebuff', 3), bf(325000, 'removebuff', 1), bf(310000, 'applybuff', 13), bf(390000, 'removebuff', 12), bf(150000, 'applybuff', 14), bf(298000, 'removebuff', 15)];
+  for (const [ts, atOne] of [[200000, 'run'], [250000, 'pull']]) {
+    const events = { combatant: [comb(ts, [A(1, 'Mark'), A(2, 'Two'), A(3, 'Elixir'), A(4, 'Stay')], { fight: 3 })], buffs: run };
+    const x = rec(events, one).auras;
+    const y = rec(events, two).auras;
+    same([x.at, y.at, x.known, y.known], [atOne, 'run', true, true], 'where the list is from');
+    same(x.list.map((a) => [a.id, a.share]).sort((a, b) => a[0] - b[0]), [[1, 1], [2, 0.067], [3, 1], [4, 1], [10, 1], [11, 0.667]], 'first pull');
+    same(y.list.map((a) => [a.id, a.share, a.atPull]).sort((a, b) => a[0] - b[0]), [[1, 0.5, true], [4, 1, true], [10, 1, true], [12, 1, true], [13, 0.8, false]], 'later pull: the list and what happened since');
+  }
+  // weapon
+  const weapon = (gear) => rec({ combatant: [comb(at(0), [], { gear })] }).weapon;
+  const row = (at15, rest = {}) => Array.from({ length: 18 }, (_, i) => (i === 15 ? at15 : { id: 100 + i, ...(rest[i] || {}) }));
+  same(weapon(row({ id: 5, temporaryEnchant: 2628, permanentEnchant: 2504 })), { temporaryEnchant: 2628, permanentEnchant: 2504 }, 'oil on the weapon');
+  same(weapon(row({ id: 5, permanentEnchant: 2504 }, { 0: { permanentEnchant: 1 } })), { temporaryEnchant: null, permanentEnchant: 2504 }, 'no oil');
+  same(weapon(row({ id: 5, permanentEnchant: 2504 }, { 16: { temporaryEnchant: 7 } })), { temporaryEnchant: 7, permanentEnchant: 2504 }, 'oil found elsewhere');
+  same(weapon([{ id: 9, temporaryEnchant: 2628, permanentEnchant: 3 }]), { temporaryEnchant: 2628, permanentEnchant: 3 }, 'short gear list');
+  same([weapon('none'), weapon([null, 5, { id: 1, temporaryEnchant: 0 }])], Array(2).fill({ temporaryEnchant: null, permanentEnchant: null }), 'odd gear');
+  // used
+  r = rec({ casts: [cast(1, 28200, { targetID: 1 }), cast(2, 11672), begin(3, 11661), cast(5.5, 11661), cast(6, 16666, { targetID: -1 }), cast(7, 17941, { targetID: 1 }), begin(8, 4444), cast(10, 4444), cast(-2, 777, { targetID: 1 }), { ...cast(3, 28200), sourceID: 2 }, cast(9, 0)] });
+  same(r.used, [{ id: 777, name: '__proto__', t: -2 }, { id: 28200, name: 'Trinket', t: 1 }, { id: 16666, name: '', t: 6 }], 'items used');
+  same(rec({}).used, [], 'nothing used');
+}
+{ // debuffs on the boss
+  const d = (t, type, id, source, more) => ev(t, type + 'debuff', id, { sourceID: source, ...more });
+  const of = (bossDebuffs, debuffIds) => rec({ bossDebuffs, debuffIds, damage: [hit(1, 11661, 10)] });
+  let r = of([d(0, 'apply', 11722, 2), d(30, 'remove', 11722, 2), d(20, 'apply', 17800, 1), d(50, 'remove', 17800, 1), d(6, 'refresh', 22959, 3), d(36, 'remove', 22959, 3), d(12, 'remove', 100, 3), d(0, 'apply', 101, 20), d(0, 'apply', 102, 3, { targetID: 51 }), d(0, 'apply', 103, 3, { targetInstance: 2 })], [11722]);
+  r.bossDebuffs.list.sort((a, b) => a.id - b.id);
+  same(r.bossDebuffs, { known: true, list: [{ id: 100, name: '', share: 0.2, mine: false, other: true }, { id: 101, name: '', share: 1, mine: true, other: false }, { id: 11722, name: 'Curse of the Elements', share: 0.5, mine: false, other: true }, { id: 17800, name: '', share: 0.5, mine: true, other: false }, { id: 22959, name: '', share: 0.6, mine: false, other: true }] }, 'debuffs on the boss');
+  same(r.otherCoe, true, 'another Curse of the Elements seen there');
+  same(of([d(0, 'apply', 17800, 2), d(10, 'apply', 17800, 1), d(30, 'remove', 17800, 2), d(45, 'remove', 17800, 1), d(50, 'apply', 17800, 3)], [17800]).bossDebuffs.list, [{ id: 17800, name: '', share: 0.917, mine: true, other: true }], 'union of two sources');
+  // one debuff that several players keep up: it comes off once, whoever is named
+  same(of([d(0, 'apply', 22959, 3), { ...d(5, 'apply', 22959, 2), type: 'applydebuffstack', stack: 2 }, d(10, 'refresh', 22959, 2), d(30, 'remove', 22959, 2)], []).bossDebuffs.list.map((x) => x.share), [0.5], 'shared debuff');
+  same([of([], []).bossDebuffs, rec({}).bossDebuffs, rec({ bossDebuffs: null }).bossDebuffs], [{ known: true, list: [] }, { known: false, list: [] }, { known: false, list: [] }], 'known or not');
+  same([of([], [11722]).otherCoe, of([], [1]).otherCoe, of([d(0, 'apply', 11722, 1)], [11722]).otherCoe], [false, null, false], 'no other Curse of the Elements');
+  ok(of([null, 5, { timestamp: at(1), type: 'applydebuff' }, d(1, 'apply', undefined, undefined)], ['x']).bossDebuffs.known, 'odd lines');
+  // the boss that got the most damage counts
+  r = rec({ bossDebuffs: [d(0, 'apply', 100, 3), d(0, 'apply', 101, 3, { targetInstance: 2 })], damage: [hit(1, 11661, 10), hit(2, 11661, 90, { targetInstance: 2 })] });
+  same(r.bossDebuffs.list.map((x) => x.id), [101], 'main boss target');
+}
 { // pulls
   const first = rep.fights[2];
   const second = rep.fights[3];
@@ -601,7 +658,7 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   const r1 = rec({ damage: [e(1, 11661, 60, first), e(2, 11661, 51, first)] }, first);
   same([r1.uid, r1.dur, r1.bosses, r1.totals.damage, r1.totals.boss], ['3.2', 30, [{ id: 60, name: 'First Boss' }], 20, 10], 'pull: only its own boss');
   const r2 = rec({ damage: [e(1, 11661, 61, second)], combatant: [{ timestamp: 200000, type: 'combatantinfo', sourceID: 1, fight: 3, gear: [{ id: 5 }], auras: [{ ability: 9 }] }] }, second);
-  same([r2.bosses, r2.combatant.gear.length, r2.buffs], [[{ id: 61, name: 'Second Boss' }], 1, []], 'pull: gear from the start of the run, but not its auras');
+  same([r2.bosses, r2.combatant.gear.length, r2.buffs], [[{ id: 61, name: 'Second Boss' }], 1, [{ id: 9, name: '', key: null, intervals: [{ start: 0, end: 50 }] }]], 'pull: gear and auras from the start of the run');
   const unnamed = { ...first, name: 'Something else', enemies: [NPC(51)], isPull: false };
   const r3 = rec({ damage: [e(1, 11661, 51, first)] }, unnamed);
   ok(r3.bosses[0].id === 51 && r3.warnings.some((w) => /does not say who the boss is/.test(w)), 'guessed boss is called a guess');
@@ -713,7 +770,17 @@ const night = [
   same(dup.log.filter((p) => p.dataType === 'DamageDone').length, 1, 'and not asked for again');
   const fb = eventApi(night, { debuffsBySource: false, buffsByTarget: false });
   const [r] = await loadRecords(fb, rep, [rep.fights[1]], 1);
-  same([r.debuffs.length, r.debuffs[0].target.id, r.buffs.length], [1, 50, 1], 'debuffs by name, buffs by source');
+  same([r.debuffs.length, r.debuffs[0].target.id, r.buffs.length], [1, 50, 0], 'debuffs by name');
+  same([fb.log.length, fb.log.filter((q) => q.dataType === 'Buffs').length, fb.log.filter((q) => q.filterExpression).length], [9, 1, 1], 'requests: 7, one demon, one more for the debuffs; no second list of buffs');
+  ok(fb.log.every((q) => (q.includeResources === true) === (q.dataType === 'Casts')), 'resources with the casts only');
+  // what the hourly limit says afterwards
+  const limited = { ...rep, rate: { limit: 1000, spent: 10, resetIn: 5 } };
+  const rated = eventApi(night);
+  await loadRecords(rated, limited, [B], 1);
+  same(limited.rate, { limit: 1000, spent: 10, resetIn: 5 }, 'rate kept');
+  rated.rate = () => ({ limit: 1000, spent: 30, resetIn: 4 });
+  await loadRecords(rated, limited, [B], 1);
+  same(limited.rate, { limit: 1000, spent: 30, resetIn: 4 }, 'rate renewed');
   ok(fb.log.some((p) => p.filterExpression === 'source.name = "Xn" AND type in ("applydebuff","refreshdebuff","removedebuff")'), 'filter text');
   const none = eventApi(night.filter((e) => !/debuff/.test(e.type)));
   const [n] = await loadRecords(none, rep, [rep.fights[1]], 1);
@@ -730,6 +797,66 @@ const night = [
   await fails(() => loadRecords({ events: async () => { calls++; throw new ApiError('limit', 'Please wait a little.'); } }, rep, [B], 1), 'limit', 'an API error reaches the page');
   ok(calls <= 3, 'and the rest is not asked for');
   ok((await loadRecords(eventApi([...night, null, 5, { x: 1 }]), rep, [B], 1)).length === 1, 'odd events');
+}
+
+{ // raid debuffs: one more request, never a reason to stop
+  const withIds = (api, ids, rp = rep, fights = rep.fights.slice(1, 4), more = {}) => loadRecordsWith(api, rp, fights, 1, null, { ...spellData, DEBUFF_IDS: ids, ...more });
+  const raid = (list, fail, log = night) => {
+    const api = eventApi(log);
+    const inner = api.events;
+    api.events = async (g, c, q, onPage) => {
+      if (!q.filterExpression) return inner(g, c, q, onPage);
+      api.log.push(q);
+      if (fail) throw fail;
+      return list;
+    };
+    return api;
+  };
+  const line = (ts, target, source) => ({ timestamp: ts, type: 'applydebuff', sourceID: source, targetID: target, abilityGameID: 11722, fight: 2 });
+  const lines = [line(100000, 50, 2), line(250000, 60, 1), line(325000, 61, 3)];
+  const api = raid(lines);
+  const out = await withIds(api, [11722, 17800, 17800, 'x', -1, null]);
+  same(out.map((r) => r.bossDebuffs), [
+    { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: false, other: true }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: true, other: false }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 0.5, mine: false, other: true }] },
+  ], 'raid debuffs of every fight');
+  const asked = api.log.filter((q) => q.filterExpression);
+  same(asked.map((q) => [q.dataType, q.hostilityType, q.sourceID, q.filterExpression, q.fightIDs]), [['Debuffs', 'Enemies', undefined, 'ability.id in (11722, 17800)', [2, 3]]], 'one request for all fights');
+  same(api.log.length, 9, 'requests for three fights: 8 and one demon');
+  for (const e of [new ApiError('query', 'No such filter.'), new ApiError('http', 'Something broke.'), new ApiError('limit', 'Please wait a little.')]) {
+    const r = await withIds(raid([], e), [11722]);
+    ok(r.length === 3 && r.every((x) => x.bossDebuffs.known === false && x.totals.damage > 0), 'refused filter (' + e.kind + '): the load goes on');
+  }
+  for (const ids of [[], null, 5, 'abc', {}, new Set()]) {
+    const a = raid(lines);
+    ok((await withIds(a, ids))[0].bossDebuffs.known === false && !a.log.some((q) => q.filterExpression), 'no ids, no request');
+  }
+  ok((await withIds(raid(lines), new Set([11722])))[0].bossDebuffs.known === true, 'ids as a Set');
+  const classic = raid(lines);
+  ok((await withIds(classic, [11722], { ...rep, game: 'vanilla', gameVersion: 2 }))[0].bossDebuffs.known === false && classic.log.length === 8, 'not asked for outside Forever');
+  // and not when the sim could not use it
+  const unused = async (what, log, fights, more) => {
+    const a = raid(lines, null, log);
+    const out2 = await withIds(a, [11722], rep, fights, more);
+    ok(out2.length > 0 && out2.every((x) => x.bossDebuffs.known === false) && !a.log.some((q) => q.filterExpression), 'not asked for: ' + what);
+  };
+  await unused('no combatant info', night.slice(1));
+  await unused('combatant info without auras', [{ ...night[0], auras: undefined }, ...night.slice(1)]);
+  await unused('somebody else has the combatant info', [{ ...night[0], sourceID: 2 }, ...night.slice(1)]);
+  await unused('no own damage', night.filter((e) => e.type !== 'damage' || e.sourceID !== 1));
+  await unused('trash', night.map((e) => ({ ...e, timestamp: Math.min(e.timestamp, 49000) - 10000 })).map((e) => ({ ...e, timestamp: 2000 + (e.timestamp % 40000) })), [rep.fights[0]]);
+  await unused('level 39', night, undefined, { levelOf: () => ({ level: 39, sure: true, text: '' }) });
+  await unused('30 talent points', [{ ...night[0], talents: [], talentTree: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, rank: 1, nodeID: 105891 })) }, ...night.slice(1)], undefined, {});
+  for (const f of [() => ({ level: 60, sure: true }), () => ({ level: 30, sure: false }), () => ({ level: null, sure: true }), () => null, () => { throw new Error('x'); }]) {
+    const a = raid(lines);
+    ok((await withIds(a, [11722], rep, undefined, { levelOf: f }))[0].bossDebuffs.known === true, 'asked for when the level is 60 or not known');
+  }
+  ok((await loadRecordsWith(raid(lines), rep, [B], 1)).length === 1, 'js/buffs.js there or not');
+  // buffs reach back to the start of the run, and only there
+  const buffLine = (ts, type, id) => ({ timestamp: ts, type, sourceID: 3, targetID: 1, abilityGameID: id, fight: 3 });
+  const runApi = eventApi([...night, { timestamp: 200000, type: 'combatantinfo', sourceID: 1, fight: 3, gear: [], auras: [{ ability: 41, name: 'Kept' }, { ability: 42, name: 'Lost' }] }, buffLine(270000, 'removebuff', 42), buffLine(230000, 'applybuff', 43), buffLine(60000, 'applybuff', 44)]);
+  const [last] = await loadRecords(runApi, rep, [rep.fights[3]], 1);
+  same(last.auras, { known: true, at: 'run', list: [{ id: 43, name: '', share: 1, atPull: true, stacks: 1 }, { id: 41, name: 'Kept', share: 1, atPull: true, stacks: 1 }].sort((a, b) => a.id - b.id) }, 'auras of a later pull alone');
+  same(runApi.log.filter((q) => q.startTime === 195000).map((q) => q.dataType).sort(), ['Buffs', 'CombatantInfo'], 'only buffs and gear from the start of the run');
 }
 
 // ------------------------------------------------------------------

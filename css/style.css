@@ -230,6 +230,10 @@ summary { cursor: pointer; font-size: 14px; color: var(--fel); padding: 4px 0; }
 .talent select { min-height: 32px; padding: 2px 4px; }
 .charnotes { margin-top: 12px; }
 .charpick { margin-top: 12px; }
+.buffs { margin: 14px 0; }
+.pills { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px; padding: 0; list-style: none; }
+.pills li { padding: 1px 9px; border: 1px solid var(--line); border-radius: 11px; background: var(--sunk); font-size: 13px; }
+.buffs .hint + .hint { margin-top: 4px; }
 .pickhint { margin-top: 10px; }
 details .fields { margin-top: 8px; }
 .simline { margin-top: 10px; }

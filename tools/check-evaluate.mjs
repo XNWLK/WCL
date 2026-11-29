@@ -273,6 +273,31 @@ step('a log without casts: only damage and debuffs are judged', () => {
   const e = mk({}); e.r.dmg = e.r.dmg.filter(x => x.t < 50 || x.t > 60); e.r.deaths.push({ t: 50, until: 100 }); const x = ev(e.done(), s); assert(fact(x, 'dead').you.startsWith('12.5') && cost(x, 'dead'), 'alive again with the next hit: ' + fact(x, 'dead').you);
   assert(evaluateRaid([{ record: mk({}).done(), sim: s }], SPELLS).rows[0].biggest === null);
 });
+step('whose Curse of the Elements: the boss\'s debuffs in the log', () => {
+  const s = simOf({ dps: 3000, busy: 100, uptime: { curseOfElements: 98 } }), coe = (share, mine) => ({ id: 1, name: 'Curse of the Elements', share, mine: !!mine });
+  const run = (list, o, dots) => { const f = new Fight(100, Object.assign({ bossDebuffs: { known: true, list } }, o)).fill(100); (dots || []).forEach(d => f.dot(d[0], [[0, d[1]]])); return ev(f.done(), s); };
+  const a = run([coe(0.9)], { size: 5, otherCoe: false, warlocks: 1 }); assert(!cost(a, 'coe') && noted(a, 'not your job') && !fact(a, 'up:coe').warn, 'another\'s');
+  assert(!cost(run([coe(0.9), coe(0.1, true)], {}, [['curseOfElements', 10]]), 'coe'), 'another\'s, although you cast it as well');
+  const b = run([]); assert(near(cost(b, 'coe').dps, 98 * 400 * 0.1 / 100, 0.06) && fact(b, 'up:coe').warn, 'nobody\'s');
+  const c = run([coe(0.4)]); assert(near(cost(c, 'coe').dps, 58 * 400 * 0.1 / 100, 0.06), 'a part of it');
+  const m = run([coe(0.5, true)], {}, [['curseOfElements', 50]]); assert(near(cost(m, 'coe').dps, 48 * 400 * 0.1 / 100, 0.06), 'your own is not another\'s');
+  const d = run([], {}, [['curseOfRecklessness', 100]]); assert(!cost(d, 'coe') && noted(d, 'another curse') && !noted(d, 'another Warlock'));
+  const e = run([coe(0.9)], { bossDebuffs: { known: false, list: [] } }); assert(!cost(e, 'coe') && noted(e, 'fine if another Warlock'), 'not known: as before');
+  if (SPELLS.curseOfElements.ids) assert(!cost(run([{ id: SPELLS.curseOfElements.ids[0], name: 'Fluch', share: 1, mine: false }]), 'coe'), 'by its id');
+  run([null, {}, { share: NaN, name: 'Curse of the Elements' }]); run(null);
+});
+step('the sim\'s buffs are named; a weaker sim changes nothing else', () => {
+  const auras = names => ({ known: true, at: 'pull', list: names.map(n => ({ id: 1, name: n, share: 1, atPull: true, stacks: 1 })) });
+  const run = (o, s) => ev(new Fight(100, o).fill(100).done(), simOf(Object.assign({ dps: 400, busy: 100 }, s))), B = ['Arcane Intellect', 'Mark of the Wild', 'Flask of Supreme Power'];
+  assert(!run({}, {}).notes.some(n => n.includes('buffs')));
+  assert(!run({ auras: auras(B) }, { buffMode: 'log', buffsUsed: B }).notes.some(n => /buffs/.test(n)), 'the page lists the buffs of the log itself');
+  assert(noted(run({ auras: auras([]) }, { buffMode: 'log', buffsUsed: [] }), 'none that count'));
+  assert(noted(run({ auras: auras([]) }, { buffMode: 'usual', buffsUsed: B }), 'the log does not show'));
+  assert(noted(run({ auras: auras(['Arcane Intellect', 'Mark of the Wild', 'Supreme Power']) }, { buffMode: 'usual', buffsUsed: B }), 'not exactly those of the log'));
+  assert(noted(run({ auras: { known: false, at: null, list: [] } }, { buffMode: 'usual', buffsUsed: B }), 'does not say which buffs'));
+  assert(noted(run({}, { buffsUsed: new Array(12).fill('Buff') }), 'and 4 more') && noted(run({}, { buffsUsed: { on: B, off: [] } }), 'Arcane Intellect'));
+  const f = new Fight(100).fill(60).done(), x = ev(f, simOf({ dps: 900, busy: 100 })), y = ev(f, simOf({ dps: 700, busy: 100, buffMode: 'log', buffsUsed: [] })); assert(JSON.stringify(x.costs) === JSON.stringify(y.costs) && x.costs.length === 1, 'the costs');
+});
 step('mana not in the log', () => {
   const mk = list => { const f = new Fight(100); for (let i = 0; i < 8; i++) f.now('lifeTap', { target: null }); f.fill(100); f.r.mana = list; return ev(f.done(), simOf({ dps: 3000, busy: 100 })); };
   for (const l of [[], null, [{ t: 99, mana: 0, max: 0 }], [{ t: 50, mana: 0, max: 100 }, { t: 99, mana: 0, max: 100 }], [{ t: 99, mana: 500, max: 0 }]]) { const r = mk(l); assert(!fact(r, 'mana') && !cost(r, 'taps') && !fact(r, 'taps').warn, l); }

@@ -1,15 +1,18 @@
 // Checks the vendored sim, its worker, the sim client, the spell map and the character guess. Plain node, no packages:
 //   node tools/check-sim.mjs [--quick]
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { SPELLS, SPELL_CLASHES, spellOf, durationOf, keyFromSim, rankOf } from '../js/spells.js';
 import * as C from '../js/character.js';
 import * as client from '../js/simclient.js';
+import { BUFF_MAP, BUFF_CLASHES, DEBUFF_IDS, buffsFrom, simBuffs, weaponKey } from '../js/buffs.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUICK = process.argv.includes('--quick');
+try { os.setPriority(os.constants.priority.PRIORITY_LOW); } catch { /* not allowed here */ }   // leaves the PC to whatever else runs
 let good = 0, bad = 0;
 function ok(cond, text) { if (cond) good++; else { bad++; console.log('FAIL  ' + text); } }
 const near = (a, b, d) => Math.abs(a - b) <= d;
@@ -286,6 +289,95 @@ for (const b of C.BUILDS) {
   for (const o of [null, 5, { buildKey: '__proto__', race: {}, gear: 'x', talents: 'y' }, { talents: { wrack: 99, x: 1 } }]) ok(C.makeCharacter(o).buildKey === C.BUILDS[0].key, 'odd choices');
   ok(C.makeCharacter({ talents: { wrack: 99 } }).talents.wrack === 1, 'ranks are capped');
   ok(C.simSupported(rec()) && !C.simSupported(rec({ game: 'classic' })) && !C.simSupported(rec({ dur: 2 })) && !C.simSupported(null) && C.simWhyNot(rec({ game: 'vanilla' })).includes('Forever'), 'only Forever');
+}
+
+// ---------- 6b. buffs ----------
+{
+  const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
+  const tables = { buff: cfg.buffs, consumable: cfg.consumables, debuff: cfg.debuffs };
+  ok(BUFF_CLASHES.length === 0, 'buff ids: ' + BUFF_CLASHES);
+  // every buff, consumable and debuff of the sim is on the list, with a way to see it or a reason why not
+  for (const kind of Object.keys(tables)) for (const k of Object.keys(tables[kind])) {
+    const x = BUFF_MAP.find((y) => y.kind === kind && y.key === k);
+    ok(x, `${kind} ${k} is on the list (add it to js/buffs.js)`);
+    if (!x) continue;
+    ok(x.ids.length > 0 || (x.enchants && x.enchants.length > 0) || (x.why && x.why.length > 10), `${k}: a way to see it, or a reason`);
+    ok(!!x.usual === tables[kind][k].on, `${k}: usual = the page's default`);
+    if (kind === 'debuff' && k !== 'coeOther') ok(x.ids.includes(tables[kind][k].id), `${k}: the sim's own id`);
+    if (kind === 'buff' && x.seen !== 'no' && !/^(manaSpring|manaTide)$/.test(k)) ok(x.ids.includes(tables[kind][k].id), `${k}: the sim's own id`);
+  }
+  ok(BUFF_MAP.every((x) => Object.hasOwn(tables[x.kind], x.key)), 'nothing on the list that the sim does not have');
+  ok(DEBUFF_IDS.has(11597) && DEBUFF_IDS.has(1311680) && DEBUFF_IDS.has(11722) && !DEBUFF_IDS.has(17628), 'debuff ids');
+  console.log('  not seen in a log: ' + BUFF_MAP.filter((x) => x.why || x.skip).map((x) => x.key + ' (' + (x.why || x.skip) + ')').join('; '));
+
+  const au = (id, share = 1, name = '') => ({ id, name, share, atPull: true, stacks: 1 });
+  const log = (o = {}) => rec({ auras: { known: true, at: 'pull', list: [] }, bossDebuffs: { known: true, list: [] }, used: [], weapon: { temporaryEnchant: null, permanentEnchant: null }, ...o });
+  const usualAuras = BUFF_MAP.filter((x) => x.usual && x.kind !== 'debuff' && x.ids.length && x.seen !== 'use').map((x) => au(x.ids[0]));
+  const raid = log({ auras: { known: true, at: 'pull', list: usualAuras }, bossDebuffs: { known: true, list: [au(11597), au(9907), au(20355)].map((d) => ({ ...d, mine: false })) },
+    used: [{ id: 1251932, name: '', t: 5 }, { id: 27869, name: '', t: 60 }], weapon: { temporaryEnchant: 2627, permanentEnchant: null } });
+  const full = buffsFrom(raid);
+  ok(full.known && full.off.length === 0 && full.unknown.length === 0, 'the usual set is seen whole ' + full.off);
+  for (const kind of ['buff', 'consumable', 'debuff']) ok(JSON.stringify(Object.keys(tables[kind]).filter((k) => tables[kind][k].on).sort()) === JSON.stringify(full[kind + 's'].slice().sort()), 'usual ' + kind + 's: ' + full[kind + 's']);
+  const run = async (b, o = {}) => (await call({ type: 'run', id: 1, job: { character: { buildKey: b, race: 'none', gearMode: 'preBis', ...o }, dur: 120, iterations: QUICK ? 60 : 150 } })).sim;
+  for (const b of C.BUILDS) {
+    const usual = await run(b.key), same = await run(b.key, { buffs: simBuffs(full) }), bare = await run(b.key, { buffs: simBuffs(buffsFrom(log())) });
+    ok(usual.buffMode === 'usual' && usual.buffsOff.length === 0 && usual.buffsUsed.length >= 20 && usual.buffsUsed.every((n) => typeof n === 'string'), `${b.key}: usual buffs listed`);
+    ok(same.buffMode === 'log' && near(same.dps, usual.dps, 1e-9) && same.buffsOff.length === 0 && same.buffsUsed.join() === usual.buffsUsed.join(), `${b.key}: the usual set from a log = usual (${same.dps} / ${usual.dps})`);
+    ok(bare.dps < usual.dps * 0.85 && bare.dps > usual.dps * 0.3 && bare.buffsUsed.length === 1 && /Spellstone/.test(bare.buffsUsed[0]) && bare.buffsOff.length === usual.buffsUsed.length - 1, `${b.key}: without buffs ${bare.dps}`);
+    console.log(`  ${b.key.padEnd(18)} usual buffs ${usual.dps.toFixed(0)}, none ${bare.dps.toFixed(0)} (${(100 * bare.dps / usual.dps).toFixed(0)}%)`);
+  }
+  // what is in a real level 60 dungeon log
+  const dungeon = log({ auras: { known: true, at: 'run', list: [[11348, 'Greater Armor'], [11390, 'Arcane Elixir'], [11405, 'Elixir of the Giants'], [17038, 'Winterfall Firewater'], [17538, 'Elixir of the Mongoose'],
+    [17539, 'Greater Arcane Elixir'], [3593, 'Elixir of Fortitude'], [1249520, 'Well Fed'], [1243969, 'Well Fed XP Boost'], [1304678, 'Might of Stormwind'], [11735, 'Demon Armor'], [1243120, 'Demonic Knowledge'],
+    [412732, 'Demonic Knowledge'], [425464, 'Demonic Pact'], [1293695, 'Demonic Brand'], [440873, 'Decimation'], [17941, 'Agony'], [18789, 'Burning Wish'], [1323392, 'Revelation'], [1326159, 'Dark Inspiration'],
+    [1291101, 'Analyzing Weaknesses'], [20572, 'Blood Fury']].map(([id, n]) => au(id, 1, n)) } });
+  const d = buffsFrom(dungeon);
+  ok(d.consumables.join() === 'greaterArcaneElixir,bakedSalmon,buildOil' && d.buffs.length === 0, 'dungeon: ' + d.consumables + ' ' + d.buffs);
+  ok(d.unknown.join() === 'Arcane Elixir,Elixir of the Mongoose,Might of Stormwind' && d.notes.some((n) => n === 'Not in the sim: Arcane Elixir, Elixir of the Mongoose, Might of Stormwind.'), 'dungeon unknown: ' + d.unknown);
+  const g = C.guessCharacter({ ...dungeon, totals: by({ lashOfPain: [9, 900], shadowBolt: [40, 9999] }) });
+  ok(g.sacrifice === 'imp' && g.race === 'orc' && g.buildKey === 'demo_pact_succ_sb' && g.sure.build && g.buffMode === 'log', 'who it was: ' + g.sacrifice + ' ' + g.race + ' ' + g.buildKey);
+  const only = (...l) => buffsFrom(log({ auras: { known: true, list: l } }));
+  for (const id of [1249521, 1248421]) ok(only(au(id)).consumables.includes('soaringPamplona') && only(au(id)).notes.some((n) => /Well Fed/.test(n)), 'food ' + id);
+  for (const id of [1248420, 1249927, 1294007]) ok(only(au(id, 1, 'Well Fed')).consumables.join() === 'buildOil' && !only(au(id, 1, 'Well Fed')).notes.some((n) => /Well Fed/.test(n)), 'food without an effect ' + id);
+  ok(only(au(5, 1, 'Well Fed')).notes.some((n) => /which food|which the food|from which food/.test(n)), 'food not known');
+  // shares
+  ok(only(au(23028, 0.49)).buffs.length === 0 && only(au(23028, 0.5)).buffs.join() === 'arcaneIntellect' && only(au(23028, 0.3), au(10157, 0.3)).buffs.join() === 'arcaneIntellect', 'half of the fight, versions together');
+  ok(only(au(29166, 0.1)).buffs.join() === 'innervate' && only(au(10060, 0.25)).counts.powerInfusion === 3 && only(au(1325257, 0.05)).buffs.join() === 'manaTide', 'short buffs count once seen');
+  ok(only(au(0, 1, 'Prayer of Fortitude')).buffs.join() === 'fortitude' && only(au(5677)).buffs.join() === 'manaSpring,restorativeTotems' && only(au(24907)).buffs.join() === 'moonkinAura', 'names, totems');
+  ok(only(au(1293743, 1, 'Flask of Natural Accuracy')).consumables.includes('flaskNaturalSwiftness') && buffsFrom(log({ zone: 'Stratholme', auras: { known: true, list: [au(1293741)] } })).consumables.join() === 'buildOil' && buffsFrom(log({ zone: 'Hyjal Summit', auras: { known: true, list: [au(1293741)] } })).consumables.includes('flaskNaturalAggression'), 'Natural flasks');
+  ok(buffsFrom(log({ pets: [{ kind: 'imp' }], auras: { known: true, list: [au(11767, 1, 'Blood Pact')] } })).buffs.length === 0 && only(au(11767)).buffs.join() === 'bloodPact', 'your own Imp\'s Blood Pact');
+  // weapon
+  const weapon = (temporaryEnchant) => buffsFrom(log({ weapon: { temporaryEnchant } })).consumables.join();
+  ok(weapon(2628) === 'buildOil,brilliantWizardOil' && weapon(8061) === 'majorSpellstone' && weapon(1825) === 'majorFirestone' && weapon(2685) === 'buildOil' && weapon(99999) === 'buildOil' && weapon(null) === 'buildOil', 'weapon');
+  ok(weaponKey(2627) === 'wizardOil' && weaponKey('x') === null, 'weaponKey');
+  // used
+  const usedIs = (...ids) => buffsFrom(log({ used: ids.map((id, i) => ({ id, name: '', t: i })) }));
+  ok(usedIs(17531, 17531, 1251932).consumables.join() === 'buildOil,majorManaPotion' && usedIs(17531, 17531, 1251932).notes.some((n) => /one kind of potion/.test(n)), 'the potion used most');
+  ok(buffsFrom(log({ used: [{ id: 17531, t: 999 }] })).consumables.join() === 'buildOil' && usedIs(13241).engineering && usedIs(13241).consumables.includes('goblinSapper'), 'after the fight; Sapper');
+  ok(buffsFrom(log({ dmg: [{ id: 23063, key: 'other:23063', pet: null }] })).consumables.includes('denseDynamite') && usedIs(1252558).notes.some((n) => /Elementals/.test(n)), 'dynamite by its damage, what cannot count');
+  const sap = await run('wrack_ds', { buffs: simBuffs(usedIs(13241)) });
+  ok(sap.buffsUsed.includes('Goblin Sapper Charge') && Object.keys(sap.byKey).some((k) => k === 'item:goblinSapper'), 'the sim throws what you threw');
+  // the boss
+  const boss = (...l) => buffsFrom(log({ bossDebuffs: { known: true, list: l } })).debuffs.join();
+  ok(boss({ id: 11722, name: '', share: 0.9, mine: false, other: true }) === 'coeOther' && boss({ id: 1311680, name: '', share: 0.9, mine: true, other: false }) === '' && boss({ id: 1311680, name: '', share: 0.4, mine: false, other: true }) === '', 'another\'s Curse of the Elements');
+  const both = (own) => buffsFrom(log({ bossDebuffs: { known: true, list: [{ id: 1311680, name: '', share: 0.95, mine: true, other: true }] }, debuffs: [{ key: 'curseOfElements', id: 1311680, name: '', intervals: [{ start: 0, end: 180 * own }] }] })).debuffs.join();
+  ok(both(0.2) === 'coeOther' && both(0.8) === '', 'a shared curse: whose it mostly was');
+  ok(boss({ id: 5, name: 'Faerie Fire (Feral)', share: 1 }, { id: 8647, share: 1 }) === 'exposeArmor,faerieFire', 'armor');
+  ok(buffsFrom(log({ bossDebuffs: { known: false, list: [] } })).debuffs === null, 'debuffs not known: usual');
+  const other = await run('destro_incin_ds', { buffs: simBuffs(buffsFrom({ ...raid, bossDebuffs: { known: true, list: [{ id: 11722, share: 1, mine: false, other: true }] } })) });
+  ok(!other.byKey.curseOfElements && other.buffsUsed.some((n) => /another Warlock/.test(n)) && other.buffsOff.length === 3, 'with another\'s curse the sim does not cast it ' + other.buffsOff);
+  // not known, odd
+  for (const r of [null, undefined, 5, {}, rec(), rec({ auras: { known: false, list: [au(23028)] } }), rec({ auras: 'x' })]) { const x = buffsFrom(r); ok(!x.known && simBuffs(x) === null && x.notes.length === 1, 'no buffs known'); }
+  for (const l of ['x', [null, 5, {}], [{ id: '__proto__', name: '__proto__', share: 1 }], [{ id: {}, name: {}, share: 'x' }], [{ id: 1e99, name: 'constructor', share: 1 }]]) { const x = buffsFrom(log({ auras: { known: true, list: l }, used: l, bossDebuffs: { known: true, list: l }, dmg: l, debuffs: l, pets: l, weapon: l })); ok(x.known && x.buffs.length === 0 && x.consumables.join() === 'buildOil' && x.unknown.length <= 1, 'odd buffs'); }
+  ok(simBuffs({ known: true, buffs: ['arcaneIntellect', 'x', '__proto__'], consumables: 5, counts: { innervate: 99, x: 1 } }).counts.innervate === 5 && simBuffs({ known: true, buffs: ['x'] }).buffs.length === 0, 'simBuffs');
+  const odd = await run('wrack_ds', { buffs: { buffs: ['x', null, {}], consumables: 'y', debuffs: 5, counts: { innervate: 'x', __proto__: 5 } } });
+  ok(odd.buffMode === 'log' && odd.dps > 100, 'odd buffs in the worker');
+  // the visitor's choice
+  const c1 = C.guessCharacter(raid), c2 = C.makeCharacter({ buffMode: 'usual' }, c1), c3 = C.makeCharacter({ buffMode: 'log' }, c2), c4 = C.makeCharacter({ buffMode: 'log' });
+  ok(c1.buffMode === 'log' && c2.buffMode === 'usual' && c3.buffMode === 'log' && c4.buffMode === 'usual', 'buff modes');
+  ok(client.simKey(c1, 100) !== client.simKey(c2, 100) && client.simKey(c1, 100) === client.simKey(c3, 100) && client.simKey(c2, 100) === client.simKey(C.makeCharacter({}, C.guessCharacter(rec())), 100), 'the cache knows the buffs');
+  ok(c3.notes.length === new Set(c3.notes).size && c1.notes.slice().sort().join() === c3.notes.slice().sort().join() && c2.notes.some((n) => /not those of the log/.test(n)) && !c2.notes.some((n) => /those of the log\.$/.test(n) && !/not those/.test(n)), 'notes follow the choice');
+  ok(C.guessCharacter(rec()).notes.some((n) => /does not hold your buffs/.test(n)) && C.guessCharacter(rec()).buffMode === 'usual', 'no buffs in the log: usual, and a note');
 }
 
 // ---------- 7. the client: queue, cache, cancel ----------

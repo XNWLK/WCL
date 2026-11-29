@@ -1,6 +1,7 @@
 // All checks: tools/check-*.mjs side by side, and one end-to-end run per scenario of the fake Warcraft Logs
 // (link -> report -> records -> character -> sim -> evaluation -> whole report).
 //   node tools/check-all.mjs                 everything
+// Runs at Idle priority with 4 threads, next to the check files (one at a time) with 3.
 //   node tools/check-all.mjs --e2e           only the end-to-end runs
 //   node tools/check-all.mjs --only raid     one scenario (prints more)
 //   node tools/check-all.mjs --scenarios a,b several; --quiet: only problems
@@ -11,7 +12,7 @@ import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker as Thread, isMainThread, parentPort } from 'node:worker_threads';
-import { makeMockFetch, scenarioNames, loadWL, BUILDS } from './mock-wcl.mjs';
+import { makeMockFetch, scenarioNames, loadWL, usualSet, BUILDS, BUFF_AURAS } from './mock-wcl.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..');
 const argv = process.argv.slice(2);
@@ -44,9 +45,9 @@ class FakeWorker {
 let M = null;
 async function modules() {
   if (!M) {
-    const [api, links, report, spells, character, simclient, evaluate] = await Promise.all(['api.js', 'links.js', 'report.js', 'spells.js', 'character.js', 'simclient.js', 'evaluate.js'].map(js));
+    const [api, links, report, spells, character, simclient, evaluate, buffs] = await Promise.all(['api.js', 'links.js', 'report.js', 'spells.js', 'character.js', 'simclient.js', 'evaluate.js', 'buffs.js'].map(js));
     simclient.setWorkerFactory(() => new FakeWorker());
-    M = { api, links, report, spells, character, simclient, evaluate };
+    M = { api, links, report, spells, character, simclient, evaluate, buffs };
   }
   return M;
 }
@@ -59,7 +60,7 @@ function noBadNumbers(v, where, bad, depth = 0) {
 }
 
 // Opens a scenario the way the page does. Returns everything it made, for the expectations.
-async function open(name) {
+async function open(name, pick) {
   const m = await modules(), f = makeMockFetch({ scenario: name });
   const api = m.api.makeApi({ getToken: () => 'example-token', fetchFn: f, sleep: async () => {} });
   const link = m.links.parseLink(f.link);
@@ -67,7 +68,7 @@ async function open(name) {
   const out = { f, truth: f.truth, players: [] };
   out.rep = await m.report.loadReport(api, link);
   for (const w of out.rep.warlocks) {
-    const fights = out.rep.fights.filter((x) => x.encounterID > 0 && w.fights.includes(x.uid));
+    const fights = out.rep.fights.filter((x) => x.encounterID > 0 && w.fights.includes(x.uid) && (!pick || pick.includes(x.uid)));
     if (!fights.length) continue;
     const list = await m.report.loadRecords(api, out.rep, fights, w.id, (p) => { if (p && !(p.done <= p.total)) throw new Error('progress ' + JSON.stringify(p)); });
     out.players.push({ w, fights, list: list.map((record) => ({ record })) });
@@ -124,6 +125,16 @@ const costs = (x) => x.ev.costs.map((c) => c.id + ' ' + c.dps).join(', ') || 'no
 const top = (x) => (x.ev.costs[0] || {}).id;
 const has = (x, re) => x.ev.costs.some((c) => re.test(c.id));
 const fact = (x, id) => x.ev.facts.find((f) => f.id === id);
+
+async function buffsOf(x, t, mode) {
+  const m = await modules();
+  t.ok(x.record.auras && Array.isArray(x.record.auras.list), 'record.auras is missing');
+  t.ok(x.character.buffMode === mode, 'buffMode ' + x.character.buffMode + ', expected ' + mode);
+  const b = m.buffs.buffsFrom(x.record);
+  for (const a of x.record.auras.list) t.ok(a.share >= 0 && a.share <= 1, 'share of ' + a.name + ': ' + a.share);
+  return b;
+}
+async function withMode(x, buffMode) { const m = await modules(); return m.simclient.simulate({ record: x.record, character: Object.assign({}, x.character, { buffMode }) }); }
 
 const expect = {
   perfect(o, t, build) {
@@ -232,6 +243,73 @@ const expect = {
     t.ok(row && Math.abs(row.dmg - x.truth.aura) < 1 && row.casts === 0, 'Retribution Aura: ' + JSON.stringify(row) + ', really ' + x.truth.aura);
     t.ok(x.ev.spells.some((y) => y.name === 'Retribution Aura'), 'not among the spells'); t.ok(x.character.buildKey === 'wrack_ds', x.character.buildKey); t.say(costs(x));
   },
+  // ---- buffs from the log ----
+  async raidBuffed(o, t, build) {
+    const x = one(o), b = await buffsOf(x, t, 'log');
+    expect.perfect(o, t, build);
+    t.ok(x.record.auras.at === 'pull', 'auras.at ' + x.record.auras.at);
+    for (const k of Object.keys(BUFF_AURAS)) t.ok(b.buffs.concat(b.consumables).includes(k), k + ' is in the log but not on: ' + b.on.join(', '));
+    t.ok(b.consumables.includes('wizardOil') && b.consumables.includes('majorSpellblasting') && b.consumables.includes('demonicRune'), 'oil, potion or rune: ' + b.consumables.join(', '));
+    t.ok(b.debuffs && ['sunderArmor', 'faerieFire', 'judgementOfWisdom'].every((k) => b.debuffs.includes(k)), 'boss debuffs: ' + b.debuffs);
+    const usual = await withMode(x, 'usual');
+    t.near(x.sim.dps / usual.dps, 1, 0.05, 'sim with the log\'s full buffs next to the usual ones');
+    t.say('log ' + x.sim.dps.toFixed(0) + ', usual ' + usual.dps.toFixed(0) + '; off: ' + b.off.join(', ') + '; unknown: ' + b.unknown.join(', '));
+  },
+  async unbuffed(o, t, build) {
+    const says = [];
+    for (const x of o.players[0].list) {
+      const b = await buffsOf(x, t, 'log'), usual = await withMode(x, 'usual'), sum = x.ev.costs.reduce((a, c) => a + c.dps, 0);
+      t.ok(x.character.buildKey === build, x.character.buildKey);
+      const extra = b.buffs.concat(b.consumables, b.debuffs || []).filter((k) => k !== 'buildOil');
+      t.ok(!extra.length, 'on although nothing is in the log: ' + extra.join(', '));
+      t.ok(x.sim.dps < 0.85 * usual.dps, 'the sim does not drop: ' + x.sim.dps.toFixed(0) + ' next to ' + usual.dps.toFixed(0));
+      t.near(x.ev.dps / x.sim.dps, 1, 0.12, x.record.name + ' next to the sim');
+      t.ok(sum <= 0.02 * x.ev.simDps, x.record.name + ' costs ' + costs(x));
+      says.push(x.ev.dps.toFixed(0) + ' / ' + x.sim.dps.toFixed(0) + ' (usual ' + usual.dps.toFixed(0) + ')');
+    }
+    t.say(says.join(', '));
+  },
+  async fading(o, t) {
+    const x = one(o), b = await buffsOf(x, t, 'log'), share = (id) => (x.record.auras.list.find((a) => a.id === id) || {}).share;
+    t.near(share(17628), 0.3, 0.01, 'share of the flask'); t.near(share(17539), 0.7, 0.01, 'share of the elixir');
+    t.ok(!b.consumables.includes('flaskSupremePower'), 'the flask (30%) counts: ' + b.on.join(', ')); t.ok(b.consumables.includes('greaterArcaneElixir'), 'the elixir (70%) does not count: ' + b.on.join(', '));
+    t.near(x.ev.dps / x.sim.dps, 1, 0.12, 'next to the sim');
+  },
+  async runStart(o, t) {
+    const has = (x, id) => x.record.auras.list.some((a) => a.id === id && a.share > 0.9);
+    const later = await judge(await open('runStart', ['1.3']));
+    for (const [what, x, flask] of [['first pull', o.players[0].list[0], true], ['last pull', o.players[0].list[1], false], ['last pull on its own', later.players[0].list[0], false]]) {
+      t.ok(x && x.record.auras.known, what + ': not known'); if (!x) continue;
+      t.ok(x.record.auras.at === 'run' || (flask && x.record.auras.at === 'pull'), what + ': at ' + x.record.auras.at);
+      t.ok(has(x, 17628) === flask, what + ': the flask is ' + (flask ? 'missing' : 'still there')); t.ok(has(x, 25898) === !flask, what + ': Kings');
+      t.ok(has(x, 23028), what + ': Arcane Brilliance');
+      const b = await buffsOf(x, t, 'log');
+      t.ok(b.consumables.includes('flaskSupremePower') === flask && b.buffs.includes('blessingOfKings') === !flask, what + ': on ' + b.on.join(', '));
+      t.near(x.ev.dps / x.sim.dps, 1, 0.15, what + ' next to the sim');
+    }
+  },
+  async noInfo(o, t) {
+    const x = one(o); await buffsOf(x, t, 'usual');
+    t.ok(x.record.auras.known === false, 'auras known without combatant info');
+    t.near(x.ev.dps / x.sim.dps, 1, 0.12, 'next to the sim');
+    t.ok(x.character.notes.some((n) => /buff/i.test(n)), 'no note about the buffs: ' + x.character.notes.join(' | '));
+  },
+  async otherCoe(o, t) {
+    const x = o.players.find((y) => y.w.name === 'Voidella').list[0]; await buffsOf(x, t, 'log');
+    const d = x.record.bossDebuffs.list.find((y) => y.id === 1311680);
+    t.ok(x.record.bossDebuffs.known && d && d.mine === false && d.share > 0.95, 'Curse of the Elements of the other one: ' + JSON.stringify(x.record.bossDebuffs));
+    t.ok(x.record.bossDebuffs.list.some((y) => y.id === 11597 && !y.mine), 'Sunder Armor');
+    t.ok(!has(x, /^coe$/), 'the curse is held against you: ' + costs(x));
+    t.ok(!(x.sim.byKey.curseOfElements && x.sim.byKey.curseOfElements.casts > 0.1), 'the sim casts the curse itself');
+    t.near(x.ev.dps / x.sim.dps, 1, 0.12, 'next to the sim'); t.ok(x.ev.costs.reduce((a, c) => a + c.dps, 0) <= 0.02 * x.sim.dps, costs(x));
+  },
+  async worldBuff(o, t) {
+    const x = one(o), b = await buffsOf(x, t, 'log');
+    t.ok(b.unknown.some((n) => /Might of Stormwind/.test(n)) && b.unknown.some((n) => /Warchief/.test(n)) && b.unknown.some((n) => /Training Dummy/.test(n)), 'unknown: ' + b.unknown.join(', '));
+    t.ok(!b.unknown.includes('Demon Armor'), 'your own Demon Armor is listed as unknown');
+    t.say('unknown: ' + b.unknown.join(', '));
+  },
+  async filterRefused(o, t) { const x = one(o); t.ok(x.record.bossDebuffs, 'no bossDebuffs'); t.ok(x.ev.judged, 'not judged'); t.ok(o.f.calls.some((c) => c.variables.filterExpression), 'no filter was tried'); t.say('bossDebuffs known: ' + x.record.bossDebuffs.known); t.near(x.ev.dps / x.sim.dps, 1, 0.15, 'next to the sim'); },
   noWarlock(o, t) { t.ok(!o.rep.warlocks.length && !o.players.length, 'found a Warlock'); t.ok(o.rep.fights.length === 1, 'fights'); },
   noBoss(o, t) { t.ok(!o.players.length, 'trash taken for a boss'); },
   empty(o, t) { t.ok(!o.rep.fights.length && !o.players.length, 'fights in an empty report'); },
@@ -292,7 +370,7 @@ async function runScenario(name) {
       const o = await open(name);
       await judge(o, k === 'huge');
       always(o, t);
-      if (expect[k]) expect[k](o, t, b);
+      if (expect[k]) await expect[k](o, t, b);
     }
   } catch (e) { return t.end(e); }
   return t.end();
@@ -330,6 +408,7 @@ async function runSample() {
 function runFile(file) {
   return new Promise((ok) => {
     const t0 = Date.now(), p = spawn(process.execPath, [path.join(HERE, file)], { cwd: ROOT, windowsHide: true });
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_LOW); } catch { /* too late or not allowed */ }
     let text = '';
     p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
     p.on('close', (code) => ok({ name: file, code, text, ms: Date.now() - t0 }));
@@ -344,8 +423,10 @@ if (!isMainThread) {
   const files = argv.includes('--e2e') || some ? [] : fs.readdirSync(HERE).filter((f) => /^check-.*\.mjs$/.test(f) && f !== 'check-all.mjs');
   const jobs = some || [...scenarioNames(), ...BUILDS.flatMap((b) => [17, 23, 31].map((s) => 'perfect:' + b + ':' + s)), '(example)'];
   const todo = jobs.slice().sort((a, b) => weight(b) - weight(a)), results = new Map();
-  const fileRuns = files.map(runFile);
-  const n = Math.max(1, Math.min(todo.length, Math.max(2, os.cpus().length - files.length)));
+  try { os.setPriority(os.constants.priority.PRIORITY_LOW); } catch { /* then at the usual one */ }   // children get it too
+  let chain = Promise.resolve();
+  const fileRuns = files.map((f) => (chain = chain.then(() => runFile(f))));                        // one check file at a time
+  const n = Math.max(1, Math.min(todo.length, files.length ? 3 : 4));
   await Promise.all(Array.from({ length: n }, () => new Promise((ok) => {
     const th = new Thread(fileURLToPath(import.meta.url));
     let cur = null;
