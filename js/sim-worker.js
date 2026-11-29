@@ -812,7 +812,7 @@ var cancelled = {}, MAKERS = { run: makeRun, review: makeReview, whatIf: makeWha
 self.onmessage = function (e) {
   var m = e.data || {};
   if (m.type === 'cancel') { cancelled[m.id] = true; return; }
-  if (fatal) { self.postMessage({ type: 'error', id: m.id, message: fatal }); return; }
+  if (fatal) { self.postMessage({ type: 'unloaded', id: m.id, message: fatal }); return; }   // the page starts a new worker
   try {
     if (m.type === 'gear') { var r = resolveGear(m.items); self.postMessage({ type: 'gear', id: m.id, result: r }); return; }
     if (!has(MAKERS, m.type)) return;

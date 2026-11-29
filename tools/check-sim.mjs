@@ -167,7 +167,7 @@ for (const b of C.BUILDS) {
   for (const items of [null, 5, 'x', [null], [{ id: '__proto__' }], [{ id: 'constructor', enchant: {} }]]) { const g = await call({ type: 'gear', id: 1, items }); ok(g.type === 'gear' && g.result.ok === false, 'odd gear'); }
   const broken = startWorker({ broken: true });
   let msg = null; broken.on((m) => { msg = m; }); broken.send({ type: 'run', id: 4, job: {} });
-  ok(msg && msg.type === 'error' && /could not be loaded/.test(msg.message), 'missing sim files: a message');
+  ok(msg && msg.type === 'unloaded' && /could not be loaded/.test(msg.message), 'missing sim files: a message');
 }
 
 // ---------- 5. spells ----------
@@ -442,6 +442,24 @@ for (const b of C.BUILDS) {
   ok(r.status === 'rejected' && /from the web/.test(r.reason.message), 'no worker: a plain message');
   client.setWorkerFactory(() => new FakeWorker());
   ok((await client.simulate({ record: rec({ dur: 33 }), character: ch, iterations: 20 })).dps > 0, 'a failed run is not cached');
+  // a file that does not load once: a new worker, the same job; when it never loads: a plain message after three tries
+  {
+    let made = 0;
+    class Unloaded { postMessage(m) { setTimeout(() => this.onmessage && this.onmessage({ data: { type: 'unloaded', id: m.id, message: 'The sim could not be loaded: test' } }), 5); } terminate() {} }
+    class Broken { postMessage() { setTimeout(() => this.onerror && this.onerror({ preventDefault() {} }), 5); } terminate() {} }
+    client.setWorkerFactory(() => { made++; return made === 1 ? new Unloaded() : made === 2 ? new Broken() : new FakeWorker(); });
+    const two = await Promise.all([client.simulate({ record: rec({ dur: 34 }), character: ch, iterations: 20 }), client.simulate({ record: rec({ dur: 35 }), character: ch, iterations: 20 })]);
+    ok(made === 3 && two.every((x) => x.dps > 0), 'a file that did not load is tried again ' + made);
+    made = 0;
+    client.setWorkerFactory(() => { made++; return new Unloaded(); });
+    const never = (await Promise.allSettled([client.simulate({ record: rec({ dur: 36 }), character: ch, iterations: 20 })]))[0];
+    ok(made === 3 && never.status === 'rejected' && /could not be loaded/.test(never.reason.message), 'never loads: three tries, a plain message ' + made);
+    const stop = new AbortController(), waiting = client.simulate({ record: rec({ dur: 37 }), character: ch, iterations: 20, signal: stop.signal });
+    setTimeout(() => stop.abort(), 200);
+    ok((await Promise.allSettled([waiting]))[0].reason.name === 'AbortError', 'cancelled while it waits for another try');
+    client.setWorkerFactory(() => new FakeWorker());
+    ok((await client.simulate({ record: rec({ dur: 36 }), character: ch, iterations: 20 })).dps > 0, 'and works again later');
+  }
   // a raid: 15 bosses, 120-360 s
   const t1 = performance.now();
   await Promise.all(Array.from({ length: 15 }, (_, i) => client.simulate({ record: rec({ dur: 120 + 17 * i }), character: C.makeCharacter({ buildKey: 'wrack_ds', race: 'orc' }) })));

@@ -21,7 +21,8 @@ let makeWorker = () => {
 /** For tests: another way to make the worker. Drops the current one. */
 export function setWorkerFactory(f) { stopWorker('The sim was restarted.'); makeWorker = f; }
 
-let worker = null, nextId = 1, current = null;
+let worker = null, nextId = 1, current = null, resting = false;
+const RETRIES = [1000, 4000];                               // a file that did not load: new worker, same job, after this many ms
 const queue = [];
 const cache = new Map();                                    // key -> a run and its promise (Sim, Review, what-if)
 
@@ -42,6 +43,7 @@ function ensureWorker() {
     if (!current || m.id !== current.id) return;
     const j = current;
     if (m.type === 'progress') { j.progress(m.done, m.total); return; }
+    if (m.type === 'unloaded') { reload(typeof m.message === 'string' ? m.message : 'The sim could not be loaded.'); return; }
     current = null;
     if (m.type === 'done') j.ok(m.sim);
     else if (m.type === 'gear') j.ok(m.result);
@@ -49,11 +51,25 @@ function ensureWorker() {
     else j.fail(new Error(typeof m.message === 'string' ? m.message : 'The sim stopped.'));
     pump();
   };
-  worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); stopWorker('The sim could not be loaded in this browser.'); };
+  worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); reload('The sim could not be loaded in this browser.'); };
+}
+
+// The worker or one of its files did not load (a bad moment of the network): drop it and try the job again in a new one.
+function reload(text) {
+  if (worker) { worker.onmessage = null; worker.onerror = null; try { worker.terminate(); } catch { /* already gone */ } worker = null; }
+  const j = current;
+  current = null;
+  if (!j) return;
+  const wait = RETRIES[j.tries || 0];
+  if (wait === undefined) { j.fail(new Error(text)); pump(); return; }
+  j.tries = (j.tries || 0) + 1;
+  queue.unshift(j);
+  resting = true;
+  setTimeout(() => { resting = false; pump(); }, wait);
 }
 
 function pump() {
-  if (current || !queue.length) return;
+  if (current || resting || !queue.length) return;
   current = queue.shift();
   try {
     ensureWorker();
