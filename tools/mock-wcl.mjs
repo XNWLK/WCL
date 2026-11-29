@@ -171,7 +171,7 @@ const AURAS = { bloodFury: [20572, 'Blood Fury'], spPotion: [1250937, 'Major Spe
 const DEBUFF_AURAS = { isb: [17800, 'Shadow Vulnerability'], brand: [1293696, 'Demonic Brand'] };
 
 export class Report {
-  constructor({ game = 'forever', code = 'aB3dE6gH9jK2mN5p', title = 'Training night', gameVersion = 2, zone = { id: 900, name: 'Training Halls' }, startTime = 1795910400000, beginFirst } = {}) {
+  constructor({ game = 'forever', code = 'aB3dE6gH9jK2mN5p', title = 'Training night', gameVersion = 7, zone = { id: 900, name: 'Training Halls' }, startTime = 1795910400000, beginFirst } = {}) {
     this.game = game;
     this.actors = []; this.abilities = new Map(); this.events = []; this.fights = []; this.truth = [];
     this.report = { code, title, startTime, endTime: startTime, revision: 0, segments: 1, exportedSegments: 1, visibility: 'public', zone, owner: { id: 1, name: 'ExampleUser' }, guild: null,
@@ -187,7 +187,8 @@ export class Report {
   }
   npc(name, gameID, boss) { return this.actors.find((a) => a.type === 'NPC' && a.gameID === gameID && a.name === name) || this.actor({ name, type: 'NPC', subType: boss ? 'Boss' : 'NPC', gameID, icon: boss ? 'Boss' : 'NPC' }); }
   ability(id, name, school) { if (!this.abilities.has(id)) this.abilities.set(id, { gameID: id, icon: 'inv_misc_questionmark.jpg', name, type: String(school || 1) }); return id; }
-  spell(key) {
+  spell(key, ranks) {
+    if (ranks && ranks[key]) return this.ability(ranks[key], loadWL().SPELLS[key].name, 32);
     const s = loadWL().SPELLS[key];
     if (!s) return this.ability(99990000 + key.length, key, 32);
     return this.ability(s.id, s.name, s.school === 'fire' ? 4 : 32);
@@ -208,7 +209,7 @@ export class Report {
       for (const p of t.pets) pets.add(p);
       this.truth.push(t);
     }
-    if (opt.background) this.background(opt.background, { start, end, id, boss: bosses[0], players });
+    if (opt.background) this.background(opt.background, { start, end, id, boss: bosses[0], players, noCasts: opt.noCasts });
     this.now = Math.max(this.now, end);
     this.report.endTime = this.report.startTime + this.now + 5000;
     const npcs = bosses.map((b) => ({ id: b.id, gameID: b.gameID, instanceCount: 1, groupCount: 1, petOwner: null })).concat(add ? [{ id: add.id, gameID: add.gameID, instanceCount: 5, groupCount: 1, petOwner: null }] : []);
@@ -228,9 +229,9 @@ export class Report {
     const id = this.nextFight++, start = (this.now += gap), parent = { id }, list = [];
     const allPets = new Set();
     pulls.forEach((p, i) => {
-      const info = this.fight(Object.assign({ casters: casters.map((c, k) => Object.assign({}, c, { seed: c.seed + i * 17 + k })), others, gap: 15000, parent, pullId: i + 1 }, p));
+      const info = this.fight(Object.assign({ casters: casters.map((c, k) => Object.assign({}, c, { seed: c.seed + i * 17 + k, noCasts: !!p.noCasts })), others, gap: 15000, parent, pullId: i + 1 }, p));
       info.pets.forEach((x) => allPets.add(x));
-      list.push({ id: i + 1, name: info.name, encounterID: info.encounterID, kill: p.trash ? null : info.kill, startTime: info.startTime, endTime: info.endTime, x: 10 * i, y: 5, boundingBox: { minX: 0, maxX: 10, minY: 0, maxY: 10 }, maps: [{ id: 1 }],
+      for (let n = 0; n < (p.times || 1); n++) list.push({ id: i + 1, name: info.name, encounterID: info.encounterID, kill: p.trash ? null : info.kill, startTime: info.startTime, endTime: info.endTime, x: 10 * i, y: 5, boundingBox: { minX: 0, maxX: 10, minY: 0, maxY: 10 }, maps: [{ id: 1 }],
         enemyNPCs: info.npcs.map((n) => ({ id: n.id, gameID: n.gameID, minimumInstanceID: 1, maximumInstanceID: n.instanceCount, minimumInstanceGroupID: 1, maximumInstanceGroupID: 1 })) });
     });
     const players = casters.map((c) => c.player).concat(others), npcs = new Map();
@@ -249,7 +250,7 @@ export class Report {
     const me = c.player, pet = f.petKind ? this.petOf(me, f.petKind) : null, ev = [];
     const truth = { player: me.id, name: me.name, build: c.build, dur, total: 0, own: 0, pet: 0, bossDmg: 0, casts: {}, stopped: 0, early: 0, earlyTicks: 0, byKey: {}, deaths: f.deaths, pets: pet ? [pet.id] : [], extra: f.truth, simDps: f.r.dps };
     const at = (t) => start + Math.round(t * 1000);
-    const push = (t, o) => { const ts = at(t); if (ts > end || t < -5) return null; const e = Object.assign({ timestamp: ts }, o, { fight: id }); ev.push(e); return e; };
+    const push = (t, o) => { const ts = at(t); if (ts > end || t < -5) return null; if (c.noCasts && /cast$/.test(o.type)) return o; const e = Object.assign({ timestamp: ts }, o, { fight: id }); ev.push(e); return e; };
     const tgt = (n) => {
       if (n === 0) return { targetID: me.id };
       if (n >= 100 && add) return { targetID: add.id, targetInstance: n - 99 };
@@ -269,14 +270,14 @@ export class Report {
     const dots = [];
     f.actions.sort((a, b) => a.t - b.t);
     for (const a of f.actions) {
-      const ab = this.spell(a.key), T = tgt(a.tgt), base = Object.assign({ sourceID: me.id }, T, { abilityGameID: ab });
+      const ab = this.spell(a.key, c.ranks), T = tgt(a.tgt), base = Object.assign({ sourceID: me.id }, T, { abilityGameID: ab });
       if (a.cast > 0) push(a.t, Object.assign({ type: 'begincast' }, base));
-      if (a.stopped) { truth.stopped++; continue; }
+      if (a.stopped) { if (!c.noCasts) truth.stopped++; continue; }
       const done = a.channel || !a.cast ? a.t : a.end;
       if (done > dur) continue;
       const ok = push(done, Object.assign({ type: 'cast' }, base, res(a)));
       if (!ok) continue;
-      truth.casts[a.key] = (truth.casts[a.key] || 0) + 1;
+      if (!c.noCasts) truth.casts[a.key] = (truth.casts[a.key] || 0) + 1;
       if (a.missed) { dmgOf(a.key, done, a.tgt, { abilityGameID: ab, hitType: 14, amount: 0 }); continue; }
       if (a.hit) dmgOf(a.key, a.hit.t, a.tgt, Object.assign({ abilityGameID: ab, hitType: a.hit.crit ? 2 : 1, amount: Math.round(a.hit.dmg) }, a.hit.resisted ? { resisted: a.hit.resisted } : {}));
       if (a.channel) {
@@ -310,6 +311,10 @@ export class Report {
       const u = USES[s.use] || [1390000 + s.use.length, s.use];
       push(s.t, Object.assign({ type: 'cast', sourceID: me.id, targetID: me.id, abilityGameID: this.ability(u[0], u[1], 1) }, res({ mana: 3000 })));
     }
+    if (c.aura) {
+      const ab = this.ability(10299, 'Retribution Aura', 2);
+      for (let t = 2; t < dur; t += 4) { dmgOf('aura', t, 1, { abilityGameID: ab, hitType: 1, amount: 60 }); truth.aura = (truth.aura || 0) + 60; }
+    }
     // the pet
     if (pet) {
       for (const p of f.pet) {
@@ -337,21 +342,27 @@ export class Report {
   combatant(c, f, me) {
     const WL = loadWL(), G = (WL.PRE_BIS_GEAR && WL.PRE_BIS_GEAR[c.build]) || { slots: {}, enchants: {} };
     const order = ['head', 'neck', 'shoulder', 'shirt', 'chest', 'waist', 'legs', 'feet', 'wrist', 'hands', 'finger1', 'finger2', 'trinket1', 'trinket2', 'back', 'mainHand', 'offHand', 'ranged', 'tabard'];
-    const gear = order.map((s) => { const g = { id: G.slots[s] || 0, quality: 3, icon: 'inv_misc_questionmark.jpg', itemLevel: G.slots[s] ? 60 : 0 }; const e = G.enchants[s]; if (e && e.id) g.permanentEnchant = e.id; return g; });
-    const pts = [0, 0, 0], tr = ['affliction', 'demonology', 'destruction'];
-    for (const [k, n] of Object.entries(f.build.talents || {})) { const t = WL.TALENT_BY_KEY[k]; if (t) pts[typeof t.tree === 'number' ? t.tree : tr.indexOf(t.tree)] += n; }
-    return { type: 'combatantinfo', sourceID: me.id, gear: c.noGear ? [] : gear, talents: pts.map((n) => ({ id: n, icon: 'classicon_warlock.jpg' })), pvpTalents: [], specID: 0, faction: 1, expansion: 'classic',
+    const gear = order.map((s) => { const id = G.slots[s] || 0, g = { id, quality: id ? 3 : 0, itemLevel: id ? 60 : 0, bonusIDs: [] }, e = G.enchants[s]; if (e && e.id) g.permanentEnchant = e.id; return g; });
+    // the real points of the build, one entry per talent: nodeID = the talent's number, id = the spell it teaches
+    let left = c.points || 99;
+    const tree = [];
+    for (const k of Object.keys(f.build.talents || {})) {
+      const t = WL.TALENT_BY_KEY[k], rank = Math.min(left, f.build.talents[k]);
+      if (t && rank > 0) { tree.push({ id: 100000 + t.wid, rank, nodeID: t.wid }); left -= rank; }
+    }
+    return { type: 'combatantinfo', sourceID: me.id, gear: c.noGear ? [] : gear, talents: [], talentTree: tree, pvpTalents: [], specID: 1455, faction: 1, expansion: 'forever',
       auras: [{ source: me.id, ability: this.ability(11735, 'Demon Armor', 32), stacks: 1, icon: 'spell_shadow_ragingscream.jpg', name: 'Demon Armor' }, { source: me.id, ability: this.ability(17628, 'Supreme Power', 1), stacks: 1, icon: 'inv_potion_41.jpg', name: 'Supreme Power' }],
       strength: 60, agility: 60, stamina: 220, intellect: 260, spirit: 160, dodge: 0, parry: 0, block: 0, armor: 900, critSpell: 8, hasteSpell: 0, hitSpell: 7, mastery: 0, leech: 0, speed: 0 };
   }
   // Other people's events (raiders, the boss): they must not get into the Warlock's numbers.
-  background(n, { start, end, id, boss, players }) {
+  background(n, { noCasts,  start, end, id, boss, players }) {
     const others = players.filter((p) => p.subType !== 'Warlock'); if (!others.length) return;
     const ab = this.ability(10181, 'Frostbolt', 16), cor = this.ability(589, 'Shadow Word: Pain', 32), hit = this.ability(26350, 'Cleave', 1);
     const evs = [];
     for (let i = 0; i < n; i++) {
       const p = others[i % others.length], ts = start + Math.floor((end - start) * (i + 0.5) / n);
-      evs.push({ timestamp: ts, type: 'cast', sourceID: p.id, targetID: boss.id, abilityGameID: ab, fight: id }, { timestamp: ts, type: 'damage', sourceID: p.id, targetID: boss.id, abilityGameID: ab, fight: id, hitType: 1, amount: 777 });
+      if (!noCasts) evs.push({ timestamp: ts, type: 'cast', sourceID: p.id, targetID: boss.id, abilityGameID: ab, fight: id });
+      evs.push({ timestamp: ts, type: 'damage', sourceID: p.id, targetID: boss.id, abilityGameID: ab, fight: id, hitType: 1, amount: 777 });
       if (i % 5 === 0) evs.push({ timestamp: ts, type: i % 10 ? 'removedebuff' : 'applydebuff', sourceID: p.id, targetID: boss.id, abilityGameID: cor, fight: id });
       if (i % 4 === 0) evs.push({ timestamp: ts, type: 'damage', sourceID: boss.id, targetID: p.id, abilityGameID: hit, fight: id, hitType: 1, amount: 1200 });
     }
@@ -360,7 +371,7 @@ export class Report {
   done() {
     if (!this.keepOrder) { this.events.forEach((e, i) => { if (e) e._i = i; }); this.events.sort((a, b) => a.timestamp - b.timestamp || a._i - b._i); this.events.forEach((e) => { if (e) delete e._i; }); }
     this.actors.push({ id: -1, gameID: 0, icon: null, name: 'Environment', petOwner: null, server: null, subType: 'NPC', type: 'NPC' });
-    this.report.masterData = { logVersion: 1, gameVersion: this.gameVersion, lang: 'en', actors: this.actors, abilities: [...this.abilities.values()] };
+    this.report.masterData = { logVersion: 17, gameVersion: this.gameVersion, lang: 'en', actors: this.actors, abilities: [...this.abilities.values()] };
     return { game: this.game, report: this.report, events: this.events, truth: this.truth, oddOrder: !!this.keepOrder };
   }
 }
@@ -374,7 +385,7 @@ function raidWith(rep, names = ['Voidella']) {
 function oneFight(o = {}) {
   const rep = new Report(o.report || {}), { locks, others } = raidWith(rep, o.names);
   rep.fight(Object.assign({ name: 'Training Boss', encounterID: 60001, dur: 150, kill: true, others, background: 120,
-    casters: [{ player: locks[0], build: o.build || BUILDS[0], seed: o.seed || 5, mistake: o.mistake, simTargets: o.simTargets, healer: others[1] }] }, o.fight || {}));
+    casters: [{ player: locks[0], build: o.build || BUILDS[0], seed: o.seed || 5, mistake: o.mistake, simTargets: o.simTargets, healer: others[1], aura: !!(o.fight && o.fight.aura) }] }, o.fight || {}));
   return rep.done();
 }
 export const SCENARIOS = {
@@ -413,6 +424,33 @@ export const SCENARIOS = {
     },
   },
   classic: { text: 'Classic Era: 95 s on a boss', make: classicEra },
+  dupPulls: {
+    text: 'A dungeon run whose pulls are listed several times', make() {
+      const rep = new Report({ title: 'Dungeon run', zone: { id: 901, name: 'Dungeons' } }), { locks, others } = raidWith(rep);
+      rep.dungeon({ name: 'Training Halls', others: others.slice(0, 4), casters: [{ player: locks[0], build: 'destro_incin_ds', seed: 30 }],
+        pulls: [{ name: 'Training Trash', trash: true, dur: 25, times: 2 }, { name: 'First Trainer', encounterID: 61001, dur: 48, times: 3 }, { name: 'Last Trainer', encounterID: 61003, dur: 70, times: 2 }] });
+      return rep.done();
+    },
+  },
+  noCasts: {
+    text: 'A dungeon run, one boss pull without any cast lines', make() {
+      const rep = new Report({ title: 'Dungeon run', zone: { id: 901, name: 'Dungeons' } }), { locks, others } = raidWith(rep);
+      rep.dungeon({ name: 'Training Halls', others: others.slice(0, 4), casters: [{ player: locks[0], build: 'destro_incin_ds', seed: 30 }],
+        pulls: [{ name: 'First Trainer', encounterID: 61001, dur: 48, background: 60 }, { name: 'Last Trainer', encounterID: 61003, dur: 70, noCasts: true, background: 60 }] });
+      return rep.done();
+    },
+  },
+  levelling: {
+    text: 'A levelling Warlock: 30 points, low ranks', make() {
+      const rep = new Report({ title: 'Levelling' }), { locks, others } = raidWith(rep);
+      rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 60, others, casters: [{ player: locks[0], build: 'demo_pact_succ_sb', seed: 5, points: 30, noGear: true,
+        ranks: { shadowBolt: 7641, corruption: 7648, immolate: 2941, baneOfAgony: 6217, lifeTap: 1456, searingPain: 17919, drainLife: 7651 } }] });
+      return rep.done();
+    },
+  },
+  wwwLink: { text: 'A www link to a Forever report', host: 'www', make: () => oneFight({ build: 'wrack_ds' }) },
+  foreverLink: { text: 'A forever link to a Classic Era report', host: 'forever', make: () => classicEra() },
+  retAura: { text: 'Retribution Aura among the damage', make: () => oneFight({ build: 'wrack_ds', fight: { aura: true } }) },
   noWarlock: { text: 'No Warlock in the report', make() { const rep = new Report(); const others = OTHER.map(([n, c]) => rep.player(n, c)); rep.fight({ name: 'Training Boss', encounterID: 60001, dur: 60, others, casters: [], background: 100 }); return rep.done(); } },
   noBoss: { text: 'Trash only', make() { const rep = new Report(), { locks, others } = raidWith(rep); rep.fight({ name: 'Training Trash', trash: true, dur: 40, others, casters: [{ player: locks[0], build: BUILDS[0], seed: 3 }] }); return rep.done(); } },
   empty: { text: 'A report without fights', make() { const rep = new Report(); rep.player('Voidella'); return rep.done(); } },
@@ -469,7 +507,7 @@ function classicEra() {
   const cast = (t, ab, key, begin, cost, target) => {
     if (begin != null) E(begin, { type: 'begincast', sourceID: me.id, targetID: target || boss.id, abilityGameID: ab });
     mana = Math.max(0, mana - cost);
-    E(t, { type: 'cast', sourceID: me.id, targetID: target || boss.id, abilityGameID: ab, resourceActor: 1, classResources: [{ amount: mana, max: 5400, type: 0 }] });
+    E(t, { type: 'cast', sourceID: me.id, targetID: target || boss.id, abilityGameID: ab, resourceActor: 1, classResources: [{ amount: 0, max: 0, type: 0 }] });
     truth.casts[key] = (truth.casts[key] || 0) + 1;
   };
   const dmg = (t, ab, key, amount, o) => { if (t > dur) return; E(t, Object.assign({ type: 'damage', sourceID: me.id, targetID: boss.id, abilityGameID: ab, hitType: 1, amount }, o)); truth.total += amount; truth.own += amount; truth.bossDmg += amount; truth.byKey[key] = (truth.byKey[key] || 0) + amount; };
@@ -493,7 +531,7 @@ function classicEra() {
   E(t, { type: 'begincast', sourceID: me.id, targetID: boss.id, abilityGameID: A.sear });
   E(dur, { type: 'removedebuff', sourceID: me.id, targetID: boss.id, abilityGameID: A.reck });
   E(dur, { type: 'removedebuff', sourceID: me.id, targetID: boss.id, abilityGameID: A.imm });
-  rep.events.push({ timestamp: start, type: 'combatantinfo', fight: id, sourceID: me.id, gear: [{ id: 22506, quality: 4, icon: 'x.jpg', itemLevel: 88, permanentEnchant: 2591 }, { id: 23057, quality: 4, icon: 'x.jpg', itemLevel: 88 }], talents: [{ id: 0, icon: 'x.jpg' }, { id: 21, icon: 'x.jpg' }, { id: 30, icon: 'x.jpg' }], auras: [{ source: me.id, ability: 22888, stacks: 1, icon: 'x.jpg', name: 'Rallying Cry of the Dragonslayer' }], intellect: 300, spirit: 150, stamina: 300 });
+  rep.events.push({ timestamp: start, type: 'combatantinfo', fight: id, sourceID: me.id, gear: [{ id: 22506, quality: 4, icon: 'x.jpg', itemLevel: 88, permanentEnchant: 2591 }, { id: 23057, quality: 4, icon: 'x.jpg', itemLevel: 88 }], expansion: 'classic', talents: [{ id: 0, icon: 'x.jpg' }, { id: 21 }, { id: 30 }], auras: [{ source: me.id, ability: 22888, stacks: 1, icon: 'x.jpg', name: 'Rallying Cry of the Dragonslayer' }], intellect: 300, spirit: 150, stamina: 300 });
   rep.ability(22888, 'Rallying Cry of the Dragonslayer', 1);
   rep.fights.push({ id, name: 'Patchwerk', encounterID: 1118, originalEncounterID: null, kill: true, startTime: start, endTime: end, size: 40, difficulty: 4, averageItemLevel: 80, bossPercentage: 0.01, fightPercentage: 0.01, completeRaid: false, inProgress: false, keystoneLevel: null,
     friendlyPlayers: [me.id].concat(others.map((o) => o.id)), enemyPlayers: [], enemyNPCs: [{ id: boss.id, gameID: 16028, instanceCount: 1, groupCount: 1, petOwner: null }], friendlyPets: [], enemyPets: [], friendlyNPCs: [], gameZone: { id: 533, name: 'Naxxramas' }, maps: [{ id: 1 }], dungeonPulls: null });
@@ -554,8 +592,8 @@ export function buildScenario(name) {
 export function makeMockFetch({ scenario = 'perfect', opt } = {}) {
   const k = String(scenario).split(':')[0], set = buildScenario(scenario), s = SCENARIOS[k];
   const f = makeAnswer({ [set.report.code]: set }, Object.assign({}, s.opt, opt));
-  f.truth = set.truth; f.set = set; f.game = set.game;
-  f.link = 'https://' + set.game + '.warcraftlogs.com/reports/' + set.report.code;
+  f.truth = set.truth; f.set = set; f.game = set.game; f.gameVersion = set.report.masterData.gameVersion;
+  f.link = 'https://' + (s.host || set.game) + '.warcraftlogs.com/reports/' + set.report.code;
   return f;
 }
 

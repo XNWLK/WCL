@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import * as config from '../js/config.js';
 import * as auth from '../js/auth.js';
 import { parseLink, pickFights, gameOfHost } from '../js/links.js';
-import { makeApi, ApiError, hostOf, OVERVIEW_QUERY, EVENTS_QUERY } from '../js/api.js';
+import { makeApi, ApiError, OVERVIEW_QUERY, EVENTS_QUERY } from '../js/api.js';
 import { loadReport, loadRecords } from '../js/report.js';
 import { buildRecord } from '../js/record.js';
 
@@ -238,7 +238,7 @@ function apiWith(...answers) {
   const { api, calls } = apiWith(eventsAnswer([{ a: 1 }]));
   same(await api.events('forever', C, { dataType: 'Casts', startTime: 5, endTime: 100, sourceID: 3 }), [{ a: 1 }], 'one page');
   const { url, init, body } = calls[0];
-  same(url, 'https://forever.warcraftlogs.com/api/v2/user', 'address');
+  same(url, 'https://www.warcraftlogs.com/api/v2/user', 'address');
   ok(init.method === 'POST' && init.headers.Authorization === 'Bearer SECRET' && init.headers['Content-Type'] === 'application/json', 'request head');
   ok(init.credentials === 'omit' && init.redirect === 'error' && init.referrerPolicy === 'no-referrer' && init.cache === 'no-store', 'no cookies, no redirects');
   ok(!url.includes('SECRET') && !init.body.includes('SECRET'), 'token only in the header');
@@ -250,7 +250,11 @@ for (const g of ['evil', 'evil.com/', 'www.evil', '', null, undefined, '__proto_
   await fails(() => api.query(g, 'x'), 'host', `game ${String(g)}`);
   same(calls.length, 0, 'nothing was sent');
 }
-for (const g of config.GAME_HOSTS) same(new URL(hostOf(g)).hostname, g + '.warcraftlogs.com', 'host');
+for (const g of config.GAME_HOSTS) {
+  const { api, calls } = apiWith(eventsAnswer([]));
+  await api.query(g, 'x');
+  same(calls.map((c) => c.url), ['https://www.warcraftlogs.com/api/v2/user'], `${g}: the token goes to one address only`);
+}
 {
   const pages = [eventsAnswer([1, 2], 50), eventsAnswer([], 60), eventsAnswer([3], null)];
   const { api, calls } = apiWith(...pages);
@@ -334,7 +338,7 @@ const rawReport = () => ({
     { id: 1, name: 'Trash', encounterID: 0, startTime: 1000, endTime: 50000, kill: null, friendlyPlayers: [1, 2, 3], enemyNPCs: [NPC(51)], friendlyPets: [] },
     { id: 2, name: 'Ragnaros', encounterID: 672, startTime: 100000, endTime: 160000, kill: true, difficulty: 3, size: 40, bossPercentage: 0.01, friendlyPlayers: [1, 2, 3], enemyNPCs: [NPC(50), NPC(51), NPC(70)], friendlyPets: [{ ...NPC(20), petOwner: 1 }, { ...NPC(21), petOwner: 2 }], dungeonPulls: [] },
     { id: 3, name: 'Dungeon', encounterID: 5000, startTime: 200000, endTime: 400000, kill: true, size: 5, friendlyPlayers: [1], enemyNPCs: [NPC(60), NPC(61), NPC(51)], friendlyPets: [],
-      dungeonPulls: [{ id: 1, name: 'Trash', encounterID: 0, startTime: 200000, endTime: 240000, kill: true }, { id: 2, name: 'First Boss', encounterID: 901, startTime: 250000, endTime: 280000, kill: true }, { id: 3, name: 'Second Boss', encounterID: 902, startTime: 300000, endTime: 350000, kill: false }, null, { id: 4, encounterID: 5 }] },
+      dungeonPulls: [{ id: 1, name: 'Trash', encounterID: 0, startTime: 200000, endTime: 240000, kill: true }, ...Array(4).fill({ id: 2, name: 'First Boss', encounterID: 901, startTime: 250000, endTime: 280000, kill: true }), ...Array(2).fill({ id: 3, name: 'Second Boss', encounterID: 902, startTime: 300000, endTime: 350000, kill: false }), null, { id: 4, encounterID: 5 }] },
     { id: 4, name: 'Dungeon without bosses', encounterID: 5001, startTime: 410000, endTime: 420000, friendlyPlayers: [2], dungeonPulls: [{ id: 1, name: 'x', encounterID: 0, startTime: 410000, endTime: 420000 }] },
     { id: 5, name: 'Broken', encounterID: 672, startTime: 500000, endTime: 500000 }, null, { id: 'x' }, { id: 6 },
   ],
@@ -350,6 +354,13 @@ same([rep.fights[3].kill, rep.fights[4].encounterID, rep.fights[1].kill, rep.fig
 same(rep.warlocks, [{ id: 2, name: 'Other', server: 'Soulseeker', fights: ['1', '2', '4'] }, { id: 1, name: 'Xn', server: 'Soulseeker', fights: ['1', '2', '3.2', '3.3'] }], 'Warlocks (the absent one is left out)');
 ok(rep.actors instanceof Map && rep.actors.get(70).name === '__proto__' && rep.abilities.get(777).name === '__proto__', 'odd names are plain text in Maps');
 ok(({}).name === undefined && ({}).polluted === undefined && Object.prototype.casts === undefined, 'nothing polluted');
+for (const [version, from, want] of [
+  [7, 'www', 'forever'], [7, 'forever', 'forever'], [7, 'vanilla', 'forever'], [2, 'vanilla', 'vanilla'], [2, 'fresh', 'fresh'], [2, 'sod', 'sod'], [2, 'www', 'vanilla'], [2, 'classic', 'vanilla'], [2, 'forever', 'vanilla'],
+  [1, 'www', 'www'], [1, 'forever', 'www'], [4, 'classic', 'classic'], [4, 'forever', 'classic'], [undefined, 'forever', 'forever'], [null, 'www', 'www'], ['7', 'fresh', 'fresh'],
+]) {
+  const r = await loadReport({ overview: async () => ({ report: { masterData: { gameVersion: version } }, rate: null }) }, { game: from, code: C });
+  same(r.game, want, `game of version ${version} from a ${from} link`);
+}
 const empty = await loadReport(reportApi({ title: null }), link);
 same([empty.title, empty.fights, empty.warlocks, empty.zone, empty.startTime], ['', [], [], null, 0], 'report with nothing in it');
 const noPlayers = rawReport();
@@ -368,7 +379,9 @@ const cast = (t, id, more) => ev(t, 'cast', id, more);
 const begin = (t, id, more) => ev(t, 'begincast', id, more);
 const hit = (t, id, amount, more) => ev(t, 'damage', id, { amount, hitType: 1, ...more });
 const player = { id: 1, name: 'Xn', server: 'Soulseeker' };
-const rec = (events, fight = B) => buildRecord(rep, fight, player, events);
+const full = (events, fight = B) => buildRecord(rep, fight, player, events);
+// the spell id of each interval has its own checks
+const rec = (events, fight) => { const r = full(events, fight); for (const d of r.debuffs) for (const iv of d.intervals) delete iv.id; return r; };
 
 {
   const r = rec({});
@@ -480,6 +493,24 @@ const rec = (events, fight = B) => buildRecord(rep, fight, player, events);
   same(rec({ damage: [hit(1, 0, 5, { abilityGameID: undefined, ability: { guid: 11661, name: 'Shadow Bolt' } })] }).dmg[0].key, 'shadowBolt', 'older ability shape');
   same(rec({ damage: [hit(1, 555, 5, { abilityGameID: 0.5, ability: { name: 'constructor' } })] }).dmg[0].name, 'constructor', 'odd ability');
 }
+{ // mana that the log does not know
+  const r = rec({ casts: [cast(1, 11672, { classResources: [{ amount: 0, max: 0, type: 0 }] }), cast(3, 11672, { classResources: [{ amount: 0, max: 4000, type: 0, cost: 300 }] }), cast(5, 11672, { classResources: [{ amount: 100, max: 100, type: 3 }] })] });
+  same([r.casts.map((c) => c.mana), r.mana], [[null, 0, null], [{ t: 3, mana: 0, max: 4000 }]], '0 of 0 is unknown, 0 of 4000 is empty');
+}
+{ // damage but no cast lines
+  const no = (events) => { const r = rec(events); return [r.noCasts, r.warnings.some((w) => /no cast lines/.test(w))]; };
+  same(no({ damage: [hit(10, 11661, 900)] }), [true, true], 'hits of a cast spell, no casts');
+  same(no({ damage: [hit(10, 11668, 900)] }), [true, true], 'the direct hit of Immolate counts too');
+  same(no({ damage: [hit(10, 11661, 900)], casts: [cast(9, 11672)] }), [false, false], 'casts are there');
+  same(no({ damage: [hit(10, 11661, 900)], casts: [{ ...cast(9, 11672), sourceID: 2 }] }), [true, true], 'only somebody else has casts');
+  same(no({ damage: [hit(0.5, 11661, 900)] }), [false, false], 'a cast from before the pull');
+  same(no({ damage: [hit(10, 11672, 90, { tick: true }), hit(10, 11763, 90, { sourceID: 20 }), hit(11, 28200, 5), hit(12, 10299, 5)] }), [false, false], 'ticks, demon, procs');
+  same(no({}), [false, false], 'nothing at all');
+}
+{ // a Paladin's aura answers for the player or the demon
+  const r = rec({ damage: [hit(1, 10299, 20), hit(2, 10299, 20, { sourceID: 20 }), hit(3, 0, 20, { abilityGameID: undefined, ability: { guid: 10299, name: 'Retribution Aura' } })] });
+  same(r.dmg.map((d) => d.key), ['other:10299', 'petOther', 'other:10299'], 'Retribution Aura is not a Warlock spell');
+}
 { // which spell a demon's hit is
   const r = rec({ damage: [[1293695, 'Demonic Brand'], [11763, 'Firebolt'], [1, 'Melee'], [123456, 'New Trick'], [11661, 'Shadow Bolt']].map(([guid, name], i) => hit(i + 1, 0, 10, { sourceID: 20, abilityGameID: undefined, ability: { guid, name } })) });
   same(r.dmg.map((d) => d.key), ['demonicBrand', 'firebolt', 'petMelee', 'petOther', 'petOther'], 'pet hit Demonic Brand -> demonicBrand');
@@ -508,12 +539,27 @@ const rec = (events, fight = B) => buildRecord(rep, fight, player, events);
   const pre = rec({ debuffs: [ad(-1.5, 11672), rd(16.5, 11672), ad(-2, 11713), rd(-0.5, 11713)] });
   same(pre.debuffs.map((d) => [d.key, d.intervals]), [['corruption', [{ start: 0, end: 16.5, applied: [-1.5] }]]], 'put on before the pull');
 }
+{ // the rank of every interval
+  const d = (t, type, id, more) => ev(t, type + 'debuff', id, more);
+  const of = (debuffs) => full({ debuffs }).debuffs.map((x) => x.intervals);
+  same(of([d(1, 'apply', 172), d(13, 'remove', 172), d(20, 'apply', 11672), d(30, 'refresh', 11672), d(48, 'remove', 11672), d(50, 'apply', 172)]),
+    [[{ start: 1, end: 13, applied: [1], id: 172 }, { start: 20, end: 48, applied: [20, 30], id: 11672 }, { start: 50, end: 60, applied: [50], id: 172 }]], 'interval ids');
+  const swap = [[{ start: 1, end: 5, applied: [1], id: 172 }, { start: 5, end: 23, applied: [5], id: 11672 }]];
+  same(of([d(1, 'apply', 172), d(5, 'remove', 172), d(5, 'apply', 11672), d(23, 'remove', 11672)]), swap, 'another rank: off, then on');
+  same(of([d(1, 'apply', 172), d(5, 'apply', 11672), d(5, 'remove', 172), d(23, 'remove', 11672)]), swap, 'another rank: on, then off');
+  same(of([d(1, 'apply', 172), d(5, 'refresh', 11672), d(23, 'remove', 11672)]), swap, 'another rank: refresh');
+  same(of([d(3, 'remove', 172), d(4, 'refresh', 11672)]), [[{ start: 0, end: 3, applied: [], id: 172 }, { start: 4, end: 60, applied: [4], id: 11672 }]], 'on before the pull');
+  same(of([d(1, 'apply', 172, { targetID: 51 })]), [[{ start: 1, end: 13.5, applied: [1], id: 172 }]], 'an add: the length of that rank');
+}
 { // rebuild without debuff lines
   const ticks = [];
   for (let t = 4; t <= 19; t += 3) ticks.push(hit(t, 11672, 100, { tick: true }));
   const r = rec({ casts: [cast(1, 11672), cast(30, 11672, {})], damage: [...ticks, hit(30.05, 11672, 0, { hitType: 14 }), hit(40, 11668, 9, { tick: true, targetID: 51 })] });
   same(r.debuffs.map((d) => [d.key, d.intervals]), [['corruption', [{ start: 1, end: 19, applied: [1] }]], ['immolate', [{ start: 37, end: 40, applied: [] }]]], 'rebuilt DoT times');
-  ok(r.warnings.some((w) => /rebuilt/.test(w)), 'and says so');
+  ok(r.debuffsRebuilt === true && r.warnings.some((w) => /no debuff lines/.test(w)) && r.warnings.some((w) => /rebuilt/.test(w)), 'and says so');
+  ok(rec({}).debuffsRebuilt === false && rec({ damage: ticks, debuffs: [ev(1, 'applydebuff', 11672)] }).debuffsRebuilt === false && rec({ damage: [hit(1, 11661, 5)] }).debuffsRebuilt === false, 'not rebuilt');
+  same(full({ casts: [cast(1, 172), cast(30, 11672)], damage: [hit(4, 172, 5, { tick: true }), hit(33, 11672, 5, { tick: true }), hit(59, 11668, 5, { tick: true })] }).debuffs.flatMap((d) => d.intervals),
+    [{ start: 1, end: 13, applied: [1], id: 172 }, { start: 30, end: 48, applied: [30], id: 11672 }, { start: 56, end: 59, applied: [], id: 11668 }], 'rebuilt: the rank and its own length');
   ok(!rec({ casts: [cast(1, 11661)] }).warnings.some((w) => /rebuilt/.test(w)), 'no DoT, no rebuild');
 }
 { // channels
@@ -538,6 +584,11 @@ const rec = (events, fight = B) => buildRecord(rep, fight, player, events);
   const r = rec({ combatant: [{ ...info, sourceID: 2, gear: [] }, info, { ...info, timestamp: at(900), gear: [] }], buffs: [ev(5, 'removebuff', 23768, { targetID: 1, sourceID: 3 }), ev(10, 'applybuff', 17941, { targetID: 1 }), ev(14, 'removebuff', 17941, { targetID: 1 }), ev(20, 'removebuff', 28200, { targetID: 1 }), ev(30, 'refreshbuff', 17941, { targetID: 1 }), ev(10, 'applybuff', 11, { targetID: 2 })] });
   same(r.combatant.gear, [{ slot: 0, id: 16929, enchant: 2588, ilvl: 76 }, { slot: 1, id: 18814, enchant: null, ilvl: 78 }], 'gear');
   same([r.combatant.talents, r.combatant.auras, r.combatant.stats], [[{ id: 7 }, { id: 0 }, { id: 44 }], [{ id: 25290, name: 'Blessing of Wisdom' }, { id: 23768, name: '' }], { intellect: 300, critSpell: 120 }], 'talents, auras, stats');
+  same(r.combatant.specID, 3, 'spec');
+  const tree = [{ id: 130621, rank: 5, nodeID: 105891 }, { id: 130622, rank: 1, nodeID: 105892 }];
+  const talentsOf = (more) => rec({ combatant: [{ ...info, ...more }] }).combatant.talents;
+  same([talentsOf({ talents: [], talentTree: tree }), talentsOf({ talents: undefined, talentTree: tree }), talentsOf({ talents: [], talentTree: [] }), talentsOf({ talents: undefined }), talentsOf({ talentTree: tree })], [tree, tree, [], null, info.talents], 'talentTree when talents is empty');
+  same(rec({ combatant: [{ ...info, gear: [{ id: 16929, quality: 4, itemLevel: 76, bonusIDs: [5] }, {}, { id: 0 }, { id: 18814, quality: 4, itemLevel: 78 }] }] }).combatant.gear.map((g) => [g.slot, g.id, g.ilvl]), [[0, 16929, 76], [3, 18814, 78]], 'gear: the place in the list is the slot');
   const b = (id) => r.buffs.find((x) => x.id === id).intervals;
   same([b(25290), b(23768), b(17941), b(28200)], [[{ start: 0, end: 60 }], [{ start: 0, end: 5 }], [{ start: 10, end: 14 }, { start: 30, end: 60 }], [{ start: 0, end: 20 }]], 'buffs');
   ok(!r.buffs.some((x) => x.id === 11), 'other players\' buffs are left out');
@@ -559,7 +610,8 @@ const rec = (events, fight = B) => buildRecord(rep, fight, player, events);
 { // odd events never crash
   const odd = [null, 5, 'x', [], {}, { type: 'cast' }, { timestamp: 'x', type: 'cast' }, { timestamp: at(1), type: 5 }, { timestamp: at(1), type: 'empowerstart', sourceID: 1 }, { timestamp: at(1), type: 'cast' }, { timestamp: at(1), type: 'cast', sourceID: 1 }, { timestamp: at(1), type: 'damage', sourceID: 1, amount: 'lots', target: { id: 50 } }, { timestamp: at(1), type: 'applydebuff', sourceID: 1 }, { timestamp: at(1), type: 'applybuff', targetID: 1 }, { timestamp: at(1), type: 'death' }, { timestamp: NaN, type: 'cast' }, { timestamp: at(1), type: 'combatantinfo', sourceID: 1, gear: 5, auras: {}, talents: 'x' }, JSON.parse('{"timestamp":101000,"type":"cast","sourceID":1,"__proto__":{"polluted":3},"abilityGameID":1e300}'), { timestamp: at(2), type: 'cast', sourceID: 1, classResources: 5 }, { timestamp: at(2), type: 'cast', sourceID: 1, classResources: [null, { type: 0 }] }, { timestamp: at(2), type: 'cast', sourceID: 1, abilityGameID: 11661, classResources: { type: 0, amount: 5 } }];
   const r = rec({ casts: odd, damage: odd, debuffs: odd, buffs: odd, deaths: odd, enemyDeaths: odd, combatant: odd });
-  ok(r.warnings.some((w) => /unknown kind/.test(w)), 'left out lines are counted');
+  ok(r.skipped > 0 && r.warnings.some((w) => /unknown kind/.test(w)), 'left out lines are counted');
+  ok(rec({}).skipped === 0 && rec({ damage: [hit(10, 11661, 9)] }).skipped === 0, 'no cast lines is not an unreadable line');
   ok(({}).polluted === undefined, 'no prototype pollution from events');
   ok(!/NaN|Infinity/.test(JSON.stringify(r, (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? 'NaN' : v))), 'only real numbers');
   // another list of spells, one that throws, and none at all
@@ -637,9 +689,19 @@ const night = [
   ok(api.log.find((p) => p.dataType === 'Casts').includeResources === true, 'casts with resources');
   same(api.log.filter((p) => p.dataType === 'DamageDone').map((p) => p.sourceID), [1, 20], 'demon of the fights only');
   ok(steps.every((s) => s.done <= s.total) && steps[steps.length - 1].done === steps[steps.length - 1].total, 'progress');
-  same(out[0].debuffs.map((d) => [d.key, d.intervals]), [['corruption', [{ start: 1, end: 19, applied: [1] }]]], 'only own debuffs');
+  same(out[0].debuffs.map((d) => [d.key, d.intervals]), [['corruption', [{ start: 1, end: 19, applied: [1], id: 11672 }]]], 'only own debuffs');
 }
 {
+  // the same pulls several times over (as the API lists them): every fight once, with its events once
+  const many = eventApi(night);
+  const four = await loadRecords(many, rep, [2, 2, 2, 3, 3].map((i) => ({ ...rep.fights[i] })), 1);
+  same(four.map((r) => [r.uid, r.totals.damage, r.casts.length]), [['3.2', 70, 1], ['3.3', 80, 1]], 'doubled pulls');
+  ok(many.log.length === new Set(many.log.map((q) => JSON.stringify(q))).size, 'and nothing asked for twice');
+  const gear = { timestamp: 100000, type: 'combatantinfo', sourceID: 1, fight: 2, expansion: 'forever' };
+  for (const [version, sign, want] of [[null, 'forever', 'forever'], [null, 'classic', 'www'], [2, 'forever', 'www']]) {
+    const [x] = await loadRecords(eventApi([...night.slice(1), { ...gear, expansion: sign }]), { ...rep, game: 'www', gameVersion: version }, [B], 1);
+    same(x.game, want, `second sign of the game: ${version} ${sign}`);
+  }
   const api = eventApi(night);
   await loadRecords(api, rep, [rep.fights[1]], 1);
   ok(api.log.every((p) => p.fightIDs === undefined && p.startTime === 95000 && p.endTime === 160000), 'one fight: plain time range from 5 s before');

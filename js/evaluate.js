@@ -12,6 +12,7 @@ const SHORT = 15;             // a shorter fight is not judged (seconds)
 const STOP_IGNORE = 1;        // a cast stopped in the last second does not count
 const ADDS = 0.4;             // more than this share off the boss: DoTs are not judged
 const MAX_ROWS = 6;
+const NO_CASTS = 'This log holds no casts for this fight, so your casting cannot be judged.';
 const BANES = ['baneOfAgony', 'baneOfDoom'];
 const CURSES = ['curseOfRecklessness', 'curseOfShadow', 'curseOfTongues', 'curseOfWeakness'];
 const COE = 'curseOfElements';
@@ -70,6 +71,8 @@ function without(a, b) {
   }
   return out;
 }
+// Is it a report of WoW Forever? (A record that does not say is taken for one.)
+function isForever(record) { return record.game === undefined || record.game === null || /forever/i.test(String(record.game)); }
 // No NaN and no infinite number ever leaves this file.
 function clean(v) {
   if (typeof v === 'number') return isFinite(v) ? v : null;
@@ -100,9 +103,12 @@ function analyse(record, sim, SPELLS) {
   arr(record.bosses).forEach(b => { if (b) bosses[b.id] = true; });
   const mine = obj(record.player).id;
   const boss = t => !!t && (t.boss === true || (t.boss === undefined && !!bosses[t.id]));
-  const A = { T, casts, boss };
+  // a log without casts: only what damage and debuff lines say
+  const A = { T, casts, boss, noCasts: record.noCasts === true, forever: isForever(record) };
+  const rebuilt = record.debuffsRebuilt === true || arr(record.warnings).some(w => /no debuff lines/i.test(String(w)));
 
-  // the log's own names (Classic calls some spells differently); the demon's attacks keep theirs
+  // the log's own names (Classic calls some spells differently; a Forever log comes with the Classic names, so there
+  // only for what is not in the list); the demon's attacks keep theirs
   const logNames = Object.create(null);
   for (const list of [arr(record.debuffs), casts, allDmg]) for (const x of list) {
     if (x && x.key && !logNames[x.key] && typeof x.name === 'string' && x.name.trim() && !isPetKey(x.key, SPELLS)) logNames[x.key] = x.name;
@@ -110,7 +116,8 @@ function analyse(record, sim, SPELLS) {
   // what is known of a spell
   A.name = k => {
     const key = plainKey(k), s = own(SPELLS, key), row = own(totals.byKey, k), simRow = own(obj(sim && sim.byKey), k);
-    return logNames[k] || logNames[key] || (s && s.name) || own(NAMES, key) || (row && typeof row.name === 'string' && row.name) || (typeof own(obj(sim && sim.names), key) === 'string' && sim.names[key]) || (simRow && typeof simRow.name === 'string' && simRow.name) || niceKey(key);
+    const said = logNames[k] || logNames[key];
+    return (!A.forever && said) || (s && s.name) || own(NAMES, key) || (row && typeof row.name === 'string' && row.name) || (typeof own(obj(sim && sim.names), key) === 'string' && sim.names[key]) || (simRow && typeof simRow.name === 'string' && simRow.name) || said || niceKey(key);
   };
   A.info = (k, id) => {
     const a = obj(own(simSpells, k)), b = obj(own(SPELLS, k)), c = own(TIMES, k) || [];
@@ -149,6 +156,8 @@ function analyse(record, sim, SPELLS) {
     if (!d || !isNum(d.t)) continue;
     let until = isNum(d.until) ? d.until : T;
     for (const c of casts) if (c.key && c.t > d.t + 1 && c.t < until) { until = c.t; break; }
+    // without casts: until you hit something again
+    if (A.noCasts) allDmg.forEach(x => { if (!x.tick && (x.pet === null || x.pet === undefined) && num(x.amount) > 0 && num(x.t) > d.t + 1 && x.t < until) until = x.t; });
     dead.push([d.t, until]);
   }
   A.deadIv = merge(dead, 0, T);
@@ -185,7 +194,8 @@ function analyse(record, sim, SPELLS) {
     busy.push([c.t, Math.max(end, c.t + A.gcd)]);
   });
   A.busy = total(without(merge(busy, 0, T), A.deadIv));
-  A.rate = A.busy > 1 && A.own > 0 ? A.own / A.busy : 0;
+  // without casts: at least this much
+  A.rate = A.noCasts ? (A.alive > 1 && A.own > 0 ? A.own / A.alive : 0) : A.busy > 1 && A.own > 0 ? A.own / A.busy : 0;
 
   // casts done, per spell; what was cast at the boss
   A.castsOf = Object.create(null);
@@ -216,13 +226,13 @@ function analyse(record, sim, SPELLS) {
   const conflag = casts.filter(c => c.key === 'conflagrate' && c.status !== 'stopped').map(c => c.t);
   const onBoss = Object.create(null);                                         // key -> intervals
   A.early = Object.create(null);                                              // key -> { n, ticks }
-  const debuffs = arr(record.debuffs).filter(d => d && d.key && Array.isArray(d.intervals));
+  const debuffs = A.noCasts && rebuilt ? [] : arr(record.debuffs).filter(d => d && d.key && Array.isArray(d.intervals));
   for (const d of debuffs) {
     const ivs = d.intervals.filter(iv => iv && isNum(iv.start)).map(iv => ({ start: iv.start, end: isNum(iv.end) ? iv.end : T, applied: arr(iv.applied).filter(isNum) }))
       .sort((a, b) => a.start - b.start);
     const isBoss = boss(d.target);
     if (isBoss) { const l = onBoss[d.key] || (onBoss[d.key] = []); ivs.forEach(iv => l.push([iv.start, iv.end])); }
-    if (!A.isDot(d.key)) continue;
+    if (!A.isDot(d.key) || A.noCasts) continue;
     // every time it was put on this target, and whether that moment is really known
     const puts = [];
     ivs.forEach((iv, i) => {
@@ -284,14 +294,17 @@ function analyse(record, sim, SPELLS) {
   // mana at the end: the last the log shows, when that is near the end
   A.endMana = null;
   let lastMana = null;
-  for (const m of arr(record.mana)) if (m && isNum(m.t) && isNum(m.mana) && m.t <= T + 1 && (!lastMana || m.t >= lastMana.t)) lastMana = m;
+  const manas = arr(record.mana).filter(m => m && isNum(m.mana) && !(isNum(m.max) && m.max <= 0));
+  // nothing but zeros: the log does not hold your mana
+  if (manas.some(m => m.mana > 0)) for (const m of manas) if (isNum(m.t) && m.t <= T + 1 && (!lastMana || m.t >= lastMana.t)) lastMana = m;
   if (lastMana && lastMana.t >= T - 20) A.endMana = Math.max(0, lastMana.mana);
 
   // judged or not
   const n = castTargets.boss + castTargets.off;
   A.offBoss = (n > 0 && castTargets.off / n > ADDS) || (A.bossDmg !== null && A.total > 0 && 1 - A.bossDmg / A.total > ADDS);
   A.noBoss = castTargets.boss === 0 && A.bosses === 0 && !A.upKeys.length;
-  A.dotsJudged = T >= SHORT && A.total > 0 && A.bosses <= 1 && !A.offBoss && !A.noBoss;
+  A.noDebuffs = A.noCasts && !A.upKeys.length;               // nothing to see DoTs by
+  A.dotsJudged = T >= SHORT && A.total > 0 && A.bosses <= 1 && !A.offBoss && !A.noBoss && !A.noDebuffs;
   return A;
 }
 
@@ -354,13 +367,13 @@ function findCosts(A, record, sim, scale, ups) {
   const add = (id, title, detail, lost) => { if (isNum(lost) && lost > 0) rows.push({ id, title, detail, dps: lost / T }); };
 
   // 1. time not casting beyond the sim's
-  if (A.idle - A.simIdle > 0.3) {
+  if (!A.noCasts && A.idle - A.simIdle > 0.3) {
     add('idle', 'Time not casting', sec(A.idle) + ' with no cast and no global cooldown running; the sim: ' + sec(A.simIdle), (A.idle - A.simIdle) * A.rate);
   }
   // 2. dead
   if (A.dead > 0.5) add('dead', 'Dead', 'You were dead for ' + sec(A.dead), A.dead * A.rate);
   // 3. casts stopped
-  if (A.stopped.s > 0.3) {
+  if (!A.noCasts && A.stopped.s > 0.3) {
     add('stopped', 'Casts you stopped', count(A.stopped.n, 'One cast', 'casts') + ' stopped (by moving, by hand or by an enemy) after ' + sec(A.stopped.s) + ' of casting in all', A.stopped.s * A.rate);
   }
   if (A.dotsJudged) {
@@ -415,11 +428,11 @@ function findFacts(A, record, sim, scale, ups) {
   const T = A.T, facts = [], part = T > 0 ? A.alive / T : 0;
   const add = (id, label, you, theirs, warn) => facts.push({ id, label, you, sim: sim && theirs !== undefined ? theirs : null, warn: !!warn });
 
-  add('idle', 'Time not casting', timeShare(A.idle, T), sim ? timeShare(A.simIdle, T) : null,
+  if (!A.noCasts) add('idle', 'Time not casting', timeShare(A.idle, T), sim ? timeShare(A.simIdle, T) : null,
     T >= SHORT && (sim ? A.idle - A.simIdle > Math.max(1, 0.02 * T) : A.idle > Math.max(3, 0.1 * A.alive)));
   if (A.dead > 0.5) add('dead', 'Dead', timeShare(A.dead, T), '-', true);
-  if (A.stopped.n > 0) add('stopped', 'Casts stopped', A.stopped.n + ' (' + sec(A.stopped.s) + ')', '0', A.stopped.s > 0.02 * T);
-  for (const u of ups) {
+  if (!A.noCasts && A.stopped.n > 0) add('stopped', 'Casts stopped', A.stopped.n + ' (' + sec(A.stopped.s) + ')', '0', A.stopped.s > 0.02 * T);
+  if (!A.noDebuffs) for (const u of ups) {
     let warn = false;
     if (sim && !u.fact && u.sim !== null && A.dotsJudged) {
       const missing = u.sim * part - u.fair;
@@ -437,7 +450,7 @@ function findFacts(A, record, sim, scale, ups) {
   const early = Object.keys(A.early).reduce((s, k) => ({ n: s.n + A.early[k].n, ticks: s.ticks + A.early[k].ticks }), { n: 0, ticks: 0 });
   if (early.n) add('early', 'DoTs cast again too early', early.n + ' (' + count(early.ticks, '1 tick', 'ticks') + ' lost)', null, A.dotsJudged && early.ticks >= 3);
   const taps = num(A.castsOf.lifeTap);
-  if (taps > 0 || (sim && num(sim.lifeTaps) >= 0.5)) add('taps', 'Life Taps', String(taps), sim ? one(num(sim.lifeTaps) * scale) : null, A.spare >= 1);
+  if (!A.noCasts && (taps > 0 || (sim && num(sim.lifeTaps) >= 0.5))) add('taps', 'Life Taps', String(taps), sim ? one(num(sim.lifeTaps) * scale) : null, A.spare >= 1);
   if (A.endMana !== null) add('mana', 'Mana at the end', whole(A.endMana), sim && isNum(sim.endMana) ? whole(sim.endMana) : null, false);
   if (A.bossDmg !== null && A.total > 0) {
     add('boss', 'Your damage on the boss', whole(A.bossDmg) + ' (' + share(A.bossDmg, A.total) + ')', null, false);
@@ -456,7 +469,7 @@ function findSpells(A, record, sim, scale, SPELLS) {
   for (const k of Object.keys(by)) {
     const r = obj(by[k]), x = get((!own(SPELLS, k) && typeof r.name === 'string' && sameName(r.name)) || k);
     x.dmg += num(r.dmg);
-    if (isNum(r.casts) && (r.casts > 0 || !isPetKey(k, SPELLS))) x.casts = num(x.casts) + r.casts;
+    if (!A.noCasts && isNum(r.casts) && (r.casts > 0 || !isPetKey(k, SPELLS))) x.casts = num(x.casts) + r.casts;
   }
   for (const k of Object.keys(A.castsOf)) { const x = get(k); if (!(x.casts >= A.castsOf[k])) x.casts = A.castsOf[k]; }
   if (sim) {
@@ -466,7 +479,7 @@ function findSpells(A, record, sim, scale, SPELLS) {
       const x = get(k);
       if (c > 0 && !isPetKey(k, SPELLS)) x.simCasts = Math.round((num(x.simCasts) + c) * 10) / 10;
       if (d > 0) x.simDmg = num(x.simDmg) + d;
-      if (x.casts === null && x.simCasts !== null && own(SPELLS, x.key)) x.casts = 0;
+      if (!A.noCasts && x.casts === null && x.simCasts !== null && own(SPELLS, x.key)) x.casts = 0;
     }
   }
   const list = Array.from(rows.values());
@@ -493,18 +506,18 @@ export function evaluate(record, sim, SPELLS) {
   A.simPet = sim ? num(sim.petDmg) * scale * part : 0;
   A.petBehind = !!sim && T >= SHORT && A.pet > 0 && A.simPet > 0 && A.dead < 5 && A.pet < 0.7 * A.simPet;
   A.spare = 0;
-  if (sim && T >= SHORT && A.endMana !== null && num(sim.manaPerTap) > 0) {
+  if (sim && !A.noCasts && T >= SHORT && A.endMana !== null && num(sim.manaPerTap) > 0) {
     A.spare = Math.max(0, Math.min(Math.floor(num(A.castsOf.lifeTap) - num(sim.lifeTaps) * scale), Math.floor(A.endMana / sim.manaPerTap)));
   }
   const ups = uptimes(A, sim, scale);
   const judged = !!sim && T >= SHORT && A.total > 0;
 
   const ev = { dps: A.dps, simDps: sim ? sim.dps : null, pct: sim ? 100 * A.dps / sim.dps : null, better: null, judged,
-    dotsJudged: A.dotsJudged, rate: A.rate, costs: [], costNote: '', facts: findFacts(A, record, sim, scale, ups), spells: findSpells(A, record, sim, scale, SPELLS), notes: [] };
+    dotsJudged: A.dotsJudged, noCasts: A.noCasts, rate: A.rate, costs: [], costNote: '', facts: findFacts(A, record, sim, scale, ups), spells: findSpells(A, record, sim, scale, SPELLS), notes: [] };
   const sorted = arr(sim && sim.sorted).filter(isNum);
   if (sorted.length) ev.better = 100 * sorted.filter(x => x < A.dps).length / sorted.length;
 
-  const forever = record.game === undefined || record.game === null || /forever/i.test(String(record.game));
+  const forever = A.forever;
   if (judged) {
     const c = findCosts(A, record, sim, scale, ups);
     ev.costs = c.rows;
@@ -514,19 +527,21 @@ export function evaluate(record, sim, SPELLS) {
     ev.costNote = !c.rows.length ? !A.dotsJudged ? unjudged + ' So this is only part of the picture.' : 'What is left is luck (crits, misses, procs) and the order of your casts.'
       : c.scaled ? 'Estimates. They overlap, so together they are scaled down to what you were behind the sim.'
       : 'Estimates. They overlap, and what the boss made you do counts too.';
-    if (c.rows.length && !A.dotsJudged) ev.costNote += ' ' + unjudged;
+    if (c.rows.length && !A.dotsJudged && !A.noDebuffs) ev.costNote += ' ' + unjudged;
+    if (A.noCasts) ev.costNote = c.rows.length ? ev.costNote + ' ' + NO_CASTS : NO_CASTS;
   } else if (T < SHORT) ev.costNote = 'Too short a fight to judge.';
   else if (!(A.total > 0)) ev.costNote = 'The log shows no damage of yours in this fight, so nothing can be put into numbers.';
   else if (!forever) ev.costNote = 'No sim comparison: the sim plays WoW Forever, and spells and talents differ in this version of the game.';
-  else ev.costNote = 'There is no sim of this fight, so nothing can be put into numbers.';
+  else ev.costNote = 'There is no sim of this fight, so nothing is put into numbers. The facts come from the log alone.';
 
   // notes
   const n = ev.notes;
+  if (A.noCasts) n.push(NO_CASTS + (A.noDebuffs ? ' It holds no debuffs of yours either, so DoTs are not judged.' : ''));
   if (!sim && !forever && ev.costNote.indexOf('No sim comparison') !== 0) n.push('No sim comparison: the sim plays WoW Forever, and spells and talents differ in this version of the game.');
-  if (record.kill === false && record.encounterID !== 0) n.push('A wipe: the fight ended early, so compare with care. The sim ends its fight on purpose, yours was cut off.');
+  if (record.kill === false && record.encounterID !== 0) n.push('A wipe: the fight ended early, so compare with care.' + (sim ? ' The sim ends its fight on purpose, yours was cut off.' : ''));
   if (judged && A.dead > 0.5) n.push('You died: the rest is judged on the ' + clock(A.alive) + ' you were alive.');
   if (T >= SHORT && A.total > 0) {
-    if (A.bosses > 1) n.push('You attacked ' + A.bosses + ' different bosses: DoTs are not judged.');
+    if (A.noDebuffs) { /* said above */ } else if (A.bosses > 1) n.push('You attacked ' + A.bosses + ' different bosses: DoTs are not judged.');
     else if (A.noBoss) n.push('The log shows none of your casts on the boss: DoTs are not judged.');
     else if (A.offBoss) n.push('Much of what you did was not on the boss: DoTs are not judged.');
   }
@@ -538,7 +553,7 @@ export function evaluate(record, sim, SPELLS) {
     if (A.dotsJudged && coe && coe.sim >= 0.05 * T && coe.you < 0.05 * T && !coeJudged(A, coe, record, sim)) n.push('You did not keep Curse of the Elements up (the sim does): fine if another Warlock did or you had another curse.');
     if (A.total > 0 && num(sim.petDmg) > 0 && !(A.pet > 0)) n.push('The log shows no damage of a demon of yours (the sim has one).');
   }
-  if (arr(record.warnings).length) n.push('Some lines of the log could not be read; the numbers may be a little off.');
+  if (num(record.skipped) > 0) n.push('Some lines of the log could not be read; the numbers may be a little off.');
   return clean(ev);
 }
 

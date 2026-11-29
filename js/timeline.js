@@ -32,6 +32,7 @@ function sec(x) { return (Math.round(x * 10) / 10).toFixed(1) + ' s'; }
 // Times without any cast or global cooldown running, between the first cast and the end, outside of deaths.
 export function gapsOf(record, gcd, spells) {
   const busy = [];
+  if (record.noCasts) return [];                         // no cast lines in the log: nothing is known of gaps
   (record.casts || []).forEach(function (c) {
     const own = !!(c.key && spells[c.key]), long = (c.end || c.t) - c.t > 0.05;
     if (c.offGcd || (own && spells[c.key].offGcd) || (!own && !long && !c.channel)) return;   // a trinket or potion is on no global cooldown
@@ -314,7 +315,7 @@ export function makeTimeline(o) {
 
   let lastWidth = -1;
   const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(function () {
-    if (Math.abs(scroll.clientWidth - lastWidth) < 2) return;
+    if (!scroll.clientWidth || Math.abs(scroll.clientWidth - lastWidth) < 2) return;      // 0: not on the page right now
     lastWidth = scroll.clientWidth;
     // A long fight on a small screen starts zoomed in enough to read the casts.
     if (zoom === 1 && room() / (t1 - t0) < 2.2) zoom = 4 / (room() / (t1 - t0));

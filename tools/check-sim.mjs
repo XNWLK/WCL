@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { SPELLS, SPELL_CLASHES, spellOf, durationOf, keyFromSim } from '../js/spells.js';
+import { SPELLS, SPELL_CLASHES, spellOf, durationOf, keyFromSim, rankOf } from '../js/spells.js';
 import * as C from '../js/character.js';
 import * as client from '../js/simclient.js';
 
@@ -148,6 +148,16 @@ for (const b of C.BUILDS) {
     const c = await call({ type: 'run', id: 1, job: { character: { ...ch, gearMode: 'preBis' }, dur: 120, iterations: 60 } });
     ok(a.sim.gearUsed === 'log' && near(a.sim.dps, c.sim.dps, 0.5), `${b.key}: same gear by id, same DPS (${a.sim.dps.toFixed(2)} / ${c.sim.dps.toFixed(2)})`);
   }
+  // as record.js reads a Forever log: the place in the list is the slot, no enchants, an item level
+  {
+    const P = WL.PRE_BIS_GEAR.wrack_ds, order = ['head', 'neck', 'shoulder', 'shirt', 'chest', 'waist', 'legs', 'feet', 'wrist', 'hands', 'finger1', 'finger2', 'trinket1', 'trinket2', 'back', 'mainHand', 'offHand', 'ranged', 'tabard'];
+    const combatant = { gear: order.map((s, slot) => ({ slot, id: P.slots[s] || 0, enchant: null, ilvl: 60 })).filter((x) => x.id), talents: null, auras: [], stats: {} };
+    const who = C.guessCharacter(rec({ combatant, totals: by({ wrack: [40, 9999] }) }));
+    const m = await call({ type: 'run', id: 1, job: { character: C.simCharacter(who), dur: 60, iterations: 20 } });
+    ok(who.gearMode === 'log' && m.sim.gearUsed === 'log' && m.sim.gearInfo.known === combatant.gear.length && m.sim.gearInfo.otherLevel > 0 && m.sim.notes.some((n) => /item level/.test(n) && /no enchants/.test(n)), 'gear as a Forever log has it ' + JSON.stringify(m.sim.gearInfo));
+    const g = await call({ type: 'gear', id: 2, items: [{ id: P.slots.head, quality: 3, itemLevel: 61, bonusIDs: [1, 2] }, { id: 0 }, {}] });
+    ok(g.result.known === 1 && g.result.unknown.length === 0, 'raw entries of a log');
+  }
   const none = await call({ type: 'run', id: 1, job: { character: { buildKey: 'wrack_ds', gearMode: 'log', items: [{ id: 1 }, { id: 999999999 }, null, { id: 'x' }] }, dur: 30, iterations: 5 } });
   ok(none.sim.gearUsed === 'preBis' && none.sim.notes.some((n) => /could not be read/.test(n)), 'unknown gear: the usual gear');
   for (const items of [null, 5, 'x', [null], [{ id: '__proto__' }], [{ id: 'constructor', enchant: {} }]]) { const g = await call({ type: 'gear', id: 1, items }); ok(g.type === 'gear' && g.result.ok === false, 'odd gear'); }
@@ -212,6 +222,45 @@ for (const b of C.BUILDS) {
     const sp = C.talentSplit(b.talents);
     for (const raw of [sp, sp.map((id) => ({ id, icon: 'x.jpg' })), sp.join('/')]) { const g3 = C.guessCharacter(rec({ combatant: { talents: raw }, totals: { byKey: sim.byKey } })); ok(g3.buildKey === b.key && g3.sure.build && !g3.talents, `${b.key}: from the split`); }
   }
+  // Forever logs: nodeID = the sim's talent id, id = something else
+  for (const b of C.BUILDS) {
+    const raw = Object.entries(b.talents).map(([k, rank], i) => ({ id: 130600 + i, rank, nodeID: C.TALENTS.get(k).wid }));
+    const r = rec({ combatant: { talents: raw, gear: [], auras: [], stats: {} }, totals: by(b.pet === 'imp' ? { firebolt: [5, 100] } : b.pet ? { lashOfPain: [5, 100] } : {}) });
+    const t = C.readTalents(raw), x = C.guessCharacter(r);
+    ok(t.talents && t.points === 51 && C.simSupported(r) && x.sure.talents && x.sure.build && x.buildKey === b.key && JSON.stringify(Object.entries(x.talents).sort()) === JSON.stringify(Object.entries(b.talents).sort()), `${b.key}: Forever talents`);
+    const short = raw.slice(); short.pop();
+    ok(!C.simSupported(rec({ combatant: { talents: short } })), `${b.key}: not all points`);
+    const more = [...raw, { id: 1, rank: 2, nodeID: 424242 }], strange = C.readTalents(more);
+    ok(!strange.talents && strange.points === 53 && C.simSupported(rec({ combatant: { talents: more } })), 'a talent not on the list');
+    ok(C.readTalents([...raw, { id: 5, rank: 0, nodeID: 105922 }]).points === 51 && C.readTalents([...raw, { id: 5, rank: 0, nodeID: 105922 }]).talents, 'a talent with no points');
+  }
+  const low = [[105891, 5], [105906, 5], [105901, 3], [105900, 1], [105896, 3], [105892, 1], [105893, 3], [105907, 5], [105903, 3], [105908, 1]].map(([nodeID, rank], i) => ({ id: 130621 + i, rank, nodeID }));
+  const lowRec = rec({ combatant: { talents: low, gear: [], auras: [] } });
+  ok(C.readTalents(low).points === 30 && !C.simSupported(lowRec) && C.simWhyNot(lowRec) === 'This Warlock had 30 talent points, so about level 39: the sim only knows level 60.', C.simWhyNot(lowRec));
+  ok(!C.simSupported(rec({ combatant: { talents: [{ id: 0 }, { id: 30 }, { id: 0 }] } })) && C.levelOf(lowRec).level === 39, 'low level by tree totals');
+  ok((await Promise.allSettled([client.simulate({ record: lowRec, character: C.makeCharacter({}) })]))[0].reason.message.includes('level 39'), 'the client refuses a low level');
+  // no talents: the spell ranks tell
+  const cast = (...l) => l.flatMap(([key, id, n = 3]) => Array.from({ length: n }, () => ({ key, id, status: 'done' })));
+  const lvl = (...l) => rec({ casts: cast(...l) });
+  const young = lvl(['shadowBolt', 7641, 20], ['corruption', 7648], ['baneOfAgony', 6217], ['searingPain', 17920]);
+  ok(C.simWhyNot(young) === 'The spell ranks used are those of about level 36 to 37: the sim only knows level 60.', C.simWhyNot(young));
+  const l38 = lvl(['shadowBolt', 7641, 20], ['corruption', 7648], ['baneOfAgony', 11711], ['searingPain', 17920]);
+  ok(C.simWhyNot(l38) === 'The spell ranks used are those of about level 38 to 41: the sim only knows level 60.', C.simWhyNot(l38));
+  ok(!C.simSupported(rec({ dmg: cast(['shadowBolt', 7641], ['immolate', 2941]).map((d) => ({ key: d.key, id: d.id, pet: null })) })), 'ranks from the damage');
+  const full = lvl(['shadowBolt', 11661, 30], ['corruption', 11672], ['baneOfAgony', 11713], ['lifeTap', 1454], ['immolate', 25309]);
+  ok(C.simSupported(full) && C.levelOf(full).level === 60 && C.levelOf(full).text === '', 'level 60 (Life Tap rank 1 does not matter)');
+  const down = lvl(['shadowBolt', 705, 30], ['corruption', 11672], ['curseOfElements', 1311680], ['baneOfAgony', 11713]);
+  ok(C.simSupported(down) && C.levelOf(down).sure === false && C.guessCharacter(down).notes.some((n) => /lower rank/.test(n)), 'one lower rank: compare, but say so');
+  ok(C.simSupported(lvl(['shadowBolt', 705], ['corruption', 172], ['lifeTap', 11689])) && C.simSupported(lvl(['shadowBolt', 705, 1], ['corruption', 172, 1])), 'a high rank of anything, or too few casts: not refused');
+  ok(C.simSupported(lvl(['wrack', 1316697, 50])) && C.levelOf(rec()).level === null && C.levelOf(null).level === null && C.levelOf({ casts: [null, 5, { key: {}, id: {} }], dmg: 'x' }).text === '', 'nothing to tell');
+  ok(C.levelOf(lvl(['shadowBolt', 11660], ['corruption', 11672])).sure === false && C.simSupported(lvl(['shadowBolt', 11660], ['corruption', 11672])), 'level 54-59: unsure');
+  ok(C.simSupported(young.casts && rec({ casts: young.casts, combatant: { talents: Object.entries(C.BUILDS[0].talents).map(([k, rank]) => ({ id: 1, rank, nodeID: C.TALENTS.get(k).wid })) } })), 'talents come before ranks');
+  for (const k of ['shadowBolt', 'corruption', 'baneOfAgony', 'immolate', 'incinerate', 'searingPain', 'siphonLife', 'shadowburn', 'soulFire', 'deathCoil', 'drainLife', 'drainSoul', 'curseOfElements', 'lifeTap']) { const r = rankOf(k, WL.SPELLS[k].id); ok(r && r.next === null && r.level <= 60, k + ': the sim has the highest rank'); }
+  for (const k of Object.keys(SPELLS)) { let last = 0; for (const id of SPELLS[k].ids) { const r = rankOf(k, id); if (r) { ok(r.level > last && (r.next === null || r.next > r.level), k + ' ' + id); last = r.level; } } }
+  // the Incubus is the Succubus in another shape
+  const inc = C.guessCharacter(rec({ pets: [{ id: 5, name: 'x', kind: 'incubus' }], totals: by({ lashOfPain: [9, 900], petMelee: [0, 900], shadowBolt: [40, 9999], demonicBrand: [0, 500] }) }));
+  ok(inc.pet === 'succubus' && inc.buildKey === 'demo_pact_succ_sb' && inc.sure.build, 'Incubus');
+  ok(spellOf(713, 'Summon Incubus').key === 'summonIncubus' && spellOf(11711, 'Curse of Agony').key === 'baneOfAgony', 'Incubus summon, Classic name');
   const half = C.readTalents([{ id: 105909, rank: 1 }, { id: 105921 }]);
   ok(half && !half.talents && half.seen.wrack === 1, 'a few talents: build only');
   for (const raw of [null, 5, true, '', 'x', [], {}, [null, null, null], [{}, {}, {}], [1, 2], [{ id: 'x' }, 5, 'y'], [[[]]], { talents: { talents: { talents: { talents: [1] } } } }, '99/99/99', [-1, 0, 5], { __proto__: null, a: 1 }]) ok(C.readTalents(raw) === null, `odd talents ${JSON.stringify(raw)}`);

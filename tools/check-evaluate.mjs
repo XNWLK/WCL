@@ -229,13 +229,14 @@ step('the demon', () => {
   const z = ev(mk(0), s); assert(!cost(z, 'demon') && noted(z, 'no damage of a demon'), z.notes);
 });
 step('wipe, long fight, warnings', () => {
-  const r = ev(new Fight(100, { kill: false, warnings: ['odd'] }).fill(100).done(), simOf({ dur: 60, busy: 60 })); assert(noted(r, 'A wipe') && noted(r, 'very long') && noted(r, 'could not be read') && r.judged);
+  const r = ev(new Fight(100, { kill: false, warnings: ['odd'], skipped: 1 }).fill(100).done(), simOf({ dur: 60, busy: 60 })); assert(noted(r, 'A wipe') && noted(r, 'very long') && noted(r, 'could not be read') && r.judged);
+  assert(!noted(ev(new Fight(100, { warnings: ['only a note'], skipped: 0 }).fill(100).done(), simOf({})), 'could not be read'));
 });
 step('no sim: the facts, no costs', () => {
   const f = new Fight(100).fill(50).bar('shadowBolt', 2, { stopped: true }).dot('corruption', [[0, 28, [0, 10]]]).dot('immolate', [[0, 15]]).now('corruption', { t: 1 }).now('corruption', { t: 3 }).now('corruption', { t: 5 }); f.r.deaths.push({ t: 90, until: 100 });
   const r = ev(f.done(), null);
   assert(r.simDps === null && r.pct === null && r.better === null && !r.judged && !r.costs.length && r.facts.every(x => x.sim === null) && r.spells.every(x => x.simDmg === null && x.simCasts === null && !x.behind));
-  assert(fact(r, 'idle').warn && fact(r, 'dead') && fact(r, 'early').you === '1 (3 ticks lost)' && fact(r, 'up:corruption').warn && r.costNote.includes('no sim of this fight'), r.facts);
+  assert(fact(r, 'idle').warn && fact(r, 'dead') && fact(r, 'early').you === '1 (3 ticks lost)' && fact(r, 'up:corruption').warn && r.costNote.includes('no sim of this fight'), r.facts); assert(!/sim/i.test(ev(Object.assign(f.done(), { kill: false }), null).notes.join(' ')), 'no sim: the notes name none');
   const c = ev(Object.assign(f.done(), { game: 'classic' }), null); assert(c.costNote.includes('spells and talents differ'), c.costNote);
   assert(evaluate(f.done(), undefined, undefined).facts.length > 3 && evaluate(f.done(), { dps: NaN, dur: 0 }, SPELLS).simDps === null);
 });
@@ -248,8 +249,10 @@ step('zero, short and empty fights', () => {
 });
 step('your log with its own names; the demon keeps its own', () => {
   const f = new Fight(100).fill(100).dot('baneOfAgony', [[1, 25]]).hit('petMelee', 5, 10, { pet: 7 }); f.r.debuffs[0].name = 'Curse of Agony'; f.r.dmg.find(d => d.pet).name = 'Melee';
-  const r = ev(f.done(), null); assert(fact(r, 'up:bane').label === 'Curse of Agony on the boss' && r.spells.find(s => s.key === 'petMelee').name === SPELLS.petMelee.name, r.facts);
+  f.r.game = 'classic'; const r = ev(f.done(), null); assert(fact(r, 'up:bane').label === 'Curse of Agony on the boss' && r.spells.find(s => s.key === 'petMelee').name === SPELLS.petMelee.name, r.facts);
   f.dot('baneOfDoom', [[25, 85]]); f.r.debuffs[1].name = 'Curse of Doom'; assert(fact(ev(f.done(), null), 'up:bane').label === 'Curse of Agony / Curse of Doom on the boss');
+  f.r.game = 'forever'; assert(fact(ev(f.done(), null), 'up:bane').label === 'A Bane on the boss', 'Forever: its own names');
+  const g = new Fight(100).fill(100).dot('baneOfAgony', [[1, 25]]).hit('baneOfAgony', 5, 10, { tick: true }); g.r.debuffs[0].name = 'Curse of Agony'; const q = ev(g.done(), null); assert(fact(q, 'up:bane').label === 'Bane of Agony on the boss' && q.spells.find(s => s.key === 'baneOfAgony').name === 'Bane of Agony');
   f.r.debuffs[0].name = 'Bane of Agony'; f.r.debuffs[1].name = 'Bane of Doom'; assert(fact(ev(f.done(), null), 'up:bane').label === 'A Bane on the boss');
 });
 step('DoTs not judged: said, and nothing is called luck', () => {
@@ -257,6 +260,27 @@ step('DoTs not judged: said, and nothing is called luck', () => {
   assert(!a.costs.length && a.costNote === 'DoTs were not judged, because 60% of your damage was on adds, not on the boss. So this is only part of the picture.', a.costNote);
   const b = ev(new Fight(100).fill(30).fill(80, { target: ADD }).done(), s); assert(b.costs.length && b.costNote.startsWith('Estimates.') && b.costNote.includes('DoTs were not judged'), b.costNote);
   const c = ev(new Fight(100).fill(50).fill(100, { target: Object.assign({}, BOSS, { inst: 2 }) }).done(), s); assert(c.costNote.startsWith('DoTs were not judged, because you attacked several') && !c.costNote.includes('luck'));
+});
+step('a log without casts: only damage and debuffs are judged', () => {
+  const mk = (o, dots) => { const f = new Fight(100, Object.assign({ noCasts: true }, o)); for (let t = 2.5; t <= 100; t += 2.5) f.hit('shadowBolt', t, 1000); f.r.mana.push({ t: 99, mana: 5000, max: 9000 }); if (dots) f.dot('corruption', dots); return f; };
+  const s = simOf({ dps: 3000, busy: 100, lifeTaps: 0, uptime: UP }), text = 'This log holds no casts for this fight, so your casting cannot be judged.';
+  const a = ev(mk({}, [[1, 20, [1, 5]], [40, 58]]).done(), s);
+  assert(a.costs.length === 1 && cost(a, 'dot:corruption') && a.dotsJudged && noted(a, text) && a.costNote.includes(text) && a.noCasts, a.costs);
+  assert(!['idle', 'stopped', 'early', 'taps'].some(k => fact(a, k)) && a.facts.filter(f => f.warn).every(f => f.id === 'up:corruption') && a.spells.every(x => x.casts === null), a.facts);
+  const b = ev(mk({}).done(), s); assert(!b.costs.length && !b.dotsJudged && !fact(b, 'up:corruption') && !b.facts.some(f => f.warn) && b.costNote === text && noted(b, 'no debuffs of yours') && !b.notes.some(n => n.includes('none of your casts')), b);
+  const c = ev(mk({ warnings: ['The log gave no debuff lines. DoT times are rebuilt from casts and damage.'] }, [[1, 20]]).done(), s); assert(!c.dotsJudged && !c.costs.length && !fact(c, 'up:corruption'), 'rebuilt times are no debuffs');
+  const d = ev(mk({}, [[1, 20, [1, 5]], [40, 58]]).done(), null); assert(!d.facts.some(f => f.warn) && !d.costs.length && fact(d, 'up:corruption').you === '37%' && noted(d, text), d.facts);
+  const e = mk({}); e.r.dmg = e.r.dmg.filter(x => x.t < 50 || x.t > 60); e.r.deaths.push({ t: 50, until: 100 }); const x = ev(e.done(), s); assert(fact(x, 'dead').you.startsWith('12.5') && cost(x, 'dead'), 'alive again with the next hit: ' + fact(x, 'dead').you);
+  assert(evaluateRaid([{ record: mk({}).done(), sim: s }], SPELLS).rows[0].biggest === null);
+});
+step('mana not in the log', () => {
+  const mk = list => { const f = new Fight(100); for (let i = 0; i < 8; i++) f.now('lifeTap', { target: null }); f.fill(100); f.r.mana = list; return ev(f.done(), simOf({ dps: 3000, busy: 100 })); };
+  for (const l of [[], null, [{ t: 99, mana: 0, max: 0 }], [{ t: 50, mana: 0, max: 100 }, { t: 99, mana: 0, max: 100 }], [{ t: 99, mana: 500, max: 0 }]]) { const r = mk(l); assert(!fact(r, 'mana') && !cost(r, 'taps') && !fact(r, 'taps').warn, l); }
+  assert(fact(mk([{ t: 50, mana: 900, max: 5000 }, { t: 99, mana: 0, max: 5000 }]), 'mana').you === '0', 'really empty');
+});
+step('a low level, no sim', () => {
+  const f = new Fight(40).fill(40).dot('corruption', [[1, 12.9, [1]], [13, 25, [13]], [25, 37, [25]]]); f.r.debuffs[0].id = 172; for (const t of [1, 13, 25]) f.now('corruption', { t });
+  const r = ev(f.done(), null); assert(!fact(r, 'early') && !r.facts.some(x => x.warn) && r.costNote.startsWith('There is no sim'), r.facts);
 });
 step('small rows are left out, six at most', () => {
   const r = ev(new Fight(100).fill(99.6).done(), simOf({ dps: 3000, busy: 100 })); assert(!r.costs.some(c => c.dps < Math.max(1, 0.002 * r.dps)), r.costs);

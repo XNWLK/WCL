@@ -12,6 +12,16 @@ const str = (v) => (typeof v === 'string' ? v.slice(0, 200) : '');
 const arr = (v) => (Array.isArray(v) ? v : []);
 const ids = (v) => arr(v).filter((x) => num(x) !== null);
 
+// Which game the report is of: the log says it itself, the link may not (www serves every report).
+const FOREVER = 7;
+const CLASSIC = 2;
+function gameOf(version, linkGame) {
+  if (version === FOREVER) return 'forever';
+  if (version === CLASSIC) return ['vanilla', 'fresh', 'sod'].includes(linkGame) ? linkGame : 'vanilla';
+  if (version !== null && linkGame === 'forever') return version === 1 ? 'www' : 'classic';
+  return linkGame;
+}
+
 function fightsOf(list) {
   const out = [];
   for (const f of arr(list)) {
@@ -41,7 +51,13 @@ function fightsOf(list) {
       });
     });
   }
-  return out.sort((a, b) => a.start - b.start);
+  return once(out).sort((a, b) => a.start - b.start);
+}
+
+// The API lists the same dungeon pull several times: one per uid.
+function once(fights) {
+  const seen = new Set();
+  return fights.filter((f) => !seen.has(f.uid) && seen.add(f.uid));
 }
 
 export async function loadReport(api, link) {
@@ -68,7 +84,7 @@ export async function loadReport(api, link) {
   }
   warlocks.sort((a, b) => a.name.localeCompare(b.name));
   return {
-    game: link.game, code: link.code, title: str(report.title), startTime: num(report.startTime) ?? 0,
+    game: gameOf(num(master.gameVersion), link.game), gameVersion: num(master.gameVersion), code: link.code, title: str(report.title), startTime: num(report.startTime) ?? 0,
     zone: isObj(report.zone) ? { id: num(report.zone.id), name: str(report.zone.name) } : null,
     visibility: str(report.visibility), rate, fights, warlocks, actors, abilities,
   };
@@ -78,7 +94,7 @@ const escapeText = (name) => String(name).replace(/\\/g, '\\\\').replace(/"/g, '
 
 // onProgress({done, total, label, events}) while loading. Returns one Record per fight the player was in.
 export async function loadRecords(api, rep, fights, playerId, onProgress, deps = spellData) {
-  const picked = arr(fights).filter((f) => !f.players.length || f.players.includes(playerId)).sort((a, b) => a.start - b.start);
+  const picked = once(arr(fights).filter((f) => !f.players.length || f.players.includes(playerId))).sort((a, b) => a.start - b.start);
   if (!picked.length) return [];
   const actor = rep.actors.get(playerId);
   if (!actor) throw new ApiError('report', 'This player is not part of the report.');
@@ -178,6 +194,9 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
     }
     if (!real(events.debuffs)) warnings.push('Warcraft Logs gave no debuff lines for this player.');
   }
+
+  // a report that does not name its game: Forever logs say so in the gear lines
+  if (num(rep.gameVersion) === null && events.combatant.some((e) => validEvent(e) && sourceOf(e) === playerId && e.expansion === 'forever')) rep.game = 'forever';
 
   done = total;
   tell('Done');

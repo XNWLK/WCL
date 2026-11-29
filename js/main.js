@@ -212,17 +212,19 @@ function progressText(p) {
 
 // --- Showing -------------------------------------------------------------------------
 function showRecords(records) {
-  const sim = state.rep.game === 'forever';
-  $('noSim').hidden = sim;
-  if (!sim) $('noSim').textContent = 'This is a report of another game version' + (gameName(state.rep.game) ? ' (' + gameName(state.rep.game) + ')' : '') +
+  const forever = state.rep.game === 'forever', reasons = records.map(simWhyNot);
+  const same = forever && reasons[0] && reasons.every(function (w) { return w === reasons[0]; });      // such as a character below level 60
+  $('noSim').hidden = forever && !same;
+  if (same) $('noSim').textContent = reasons[0] + ' There is no comparison here: the page shows what the log holds.';
+  else if (!forever) $('noSim').textContent = 'This is a report of another game version' + (gameName(state.rep.game) ? ' (' + gameName(state.rep.game) + ')' : '') +
     '. The sim only knows WoW: Forever, so there is no comparison here: the page shows what the log holds.';
-  state.list = records.map(function (r) {
-    const why = simWhyNot(r);
-    return { record: r, ev: evaluate(r, null, SPELLS), sim: null, guess: null, simState: why ? 'none' : 'wait', simText: sim ? why : '', timeline: null };
+  state.list = records.map(function (r, i) {
+    const why = reasons[i];
+    return { record: r, ev: evaluate(r, null, SPELLS), sim: null, guess: null, simState: why ? 'none' : 'wait', simText: forever && !same ? why : '', timeline: null };
   });
   pickFight(state.list[0], false);
   raid();
-  if (sim) runSims();
+  runSims();
 }
 
 function raid() {

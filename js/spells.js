@@ -46,6 +46,7 @@ const LIST = {
   summonImp: { name: 'Summon Imp', kind: 'utility', school: 'shadow', cast: 10, ids: [688] },
   summonVoidwalker: { name: 'Summon Voidwalker', kind: 'utility', school: 'shadow', cast: 10, ids: [697] },
   summonSuccubus: { name: 'Summon Succubus', kind: 'utility', school: 'shadow', cast: 10, ids: [712] },
+  summonIncubus: { name: 'Summon Incubus', kind: 'utility', school: 'shadow', cast: 10, ids: [713] },
   summonFelhunter: { name: 'Summon Felhunter', kind: 'utility', school: 'shadow', cast: 10, ids: [691] },
   inferno: { name: 'Inferno', kind: 'utility', school: 'shadow', cast: 2, ids: [1122] },
   bloodFury: { name: 'Blood Fury', kind: 'utility', school: 'physical', cast: 0, duration: 15, offGcd: true, ids: [20572] },
@@ -111,6 +112,30 @@ export function spellOf(abilityId, name) {
   if (!key) return null;
   if (key === 'petMelee') return { key, name: SPELLS[key].name };
   return { key, name: named && named.key === key ? named.show : SPELLS[key].name };
+}
+
+// The level a rank is learned at (the client's own numbers), for telling how far a character has levelled. Lists go from
+// the lowest rank to the highest trainer rank; ranks from books are not in it.
+const LEARNED = new Map(Object.entries({
+  shadowBolt: [686, 1, 695, 6, 705, 12, 1088, 20, 1106, 28, 7641, 36, 11659, 44, 11660, 52, 11661, 60],
+  immolate: [348, 1, 707, 10, 1094, 20, 2941, 30, 11665, 40, 11667, 50, 11668, 60],
+  corruption: [172, 4, 6222, 14, 6223, 24, 7648, 34, 11671, 44, 11672, 54],
+  baneOfAgony: [980, 8, 1014, 18, 6217, 28, 11711, 38, 11712, 48, 11713, 58],
+  searingPain: [5676, 18, 17919, 26, 17920, 34, 17921, 42, 17922, 50, 17923, 58],
+  soulFire: [6353, 48, 17924, 56],
+  deathCoil: [6789, 42, 17925, 50, 17926, 58],
+  shadowburn: [17877, 20, 18867, 24, 18868, 32, 18869, 40, 18870, 48, 18871, 56],
+  incinerate: [412758, 40, 1293812, 50, 1293813, 60],
+  siphonLife: [18265, 30, 18879, 38, 18880, 48, 18881, 58],
+  drainLife: [689, 14, 699, 22, 709, 30, 7651, 38, 11699, 46, 11700, 54],
+  drainSoul: [1120, 10, 8288, 24, 8289, 38, 11675, 52],
+  lifeTap: [1454, 6, 1455, 16, 1456, 26, 11687, 36, 11688, 46, 11689, 56],
+  curseOfElements: [440892, 20, 1311676, 30, 1311677, 40, 1311680, 50],
+}).map(([key, l]) => [key, l.filter((x, i) => i % 2 === 0).map((id, i) => ({ id, level: l[2 * i + 1] }))]));
+/** { level, next } of a rank: the level it is learned at, and the level of the next trainer rank (null = the highest). */
+export function rankOf(key, abilityId) {
+  const list = LEARNED.get(key), i = list && typeof abilityId === 'number' ? list.findIndex((r) => r.id === abilityId) : -1;
+  return i < 0 ? null : { level: list[i].level, next: i + 1 < list.length ? list[i + 1].level : null };
 }
 
 /** Length of a spell's effect in seconds for the rank cast (low ranks of Corruption are shorter), 0 when it has none. */

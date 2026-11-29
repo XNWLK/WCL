@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker as Thread, isMainThread, parentPort } from 'node:worker_threads';
-import { makeMockFetch, scenarioNames, BUILDS } from './mock-wcl.mjs';
+import { makeMockFetch, scenarioNames, loadWL, BUILDS } from './mock-wcl.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '..');
 const argv = process.argv.slice(2);
@@ -92,7 +92,7 @@ async function judge(o, noSim) {
 // what always has to hold
 function always(o, t) {
   t.ok(!o.f.problems.length, 'requests the real API refuses: ' + [...new Set(o.f.problems)].slice(0, 3).join(' | '));
-  t.ok(o.f.calls.every((c) => /^(forever|vanilla|classic|www|fresh|sod)\.warcraftlogs\.com$/.test(c.host) && !JSON.stringify(c.variables).includes('example-token')), 'token or host wrong');
+  t.ok(o.f.calls.every((c) => c.host === 'www.warcraftlogs.com' && !JSON.stringify(c.variables).includes('example-token')), 'token or host wrong');
   for (const p of o.players) for (const x of p.list) {
     const r = x.record, T = x.truth, at = p.w.name + ' ' + r.uid;
     const bad = []; noBadNumbers(r, 'record', bad); noBadNumbers(x.ev, 'ev', bad);
@@ -117,6 +117,8 @@ function always(o, t) {
     t.ok(x.ev.costs.every((c, i, a) => !i || a[i - 1].dps >= c.dps), at + ' costs not sorted');
   }
 }
+const sorted = (o) => Object.entries(o || {}).filter(([, n]) => n > 0).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+const buildTalents = (key) => loadWL().BUILDS.find((b) => b.key === key).talents;
 const one = (o) => o.players[0].list[0];
 const costs = (x) => x.ev.costs.map((c) => c.id + ' ' + c.dps).join(', ') || 'none';
 const top = (x) => (x.ev.costs[0] || {}).id;
@@ -128,6 +130,7 @@ const expect = {
     const x = one(o), sum = x.ev.costs.reduce((a, c) => a + c.dps, 0);
     t.ok(x.character.buildKey === build, 'build guessed as ' + x.character.buildKey + ', really ' + build);
     t.ok(x.ev.judged && x.ev.dotsJudged, 'not judged');
+    t.ok(x.character.sure && x.character.sure.talents && x.character.talents && JSON.stringify(sorted(x.character.talents)) === JSON.stringify(sorted(buildTalents(build))), 'talents not read from the log: ' + JSON.stringify(x.character.talents));
     t.ok(sum <= 0.02 * x.ev.simDps, 'perfect play costs ' + sum.toFixed(1) + ' of ' + x.ev.simDps.toFixed(1) + ': ' + costs(x));
     if (/^demo_pact/.test(build)) {
       const row = x.record.totals.byKey.demonicBrand, really = x.truth.byKey['pet:brand'] || 0;
@@ -193,12 +196,41 @@ const expect = {
   },
   classic(o, t) {
     const x = one(o);
-    t.ok(o.rep.game === 'vanilla', o.rep.game); t.ok(x.record.player.name === 'Opencoil', x.record.player.name); t.ok(!x.sim, 'a sim for Classic Era');
+    t.ok(o.rep.game === 'vanilla', o.rep.game); t.ok(!fact(x, 'mana') && !has(x, /^taps$/), 'mana shown although the log has none: ' + JSON.stringify(fact(x, 'mana'))); t.ok(x.record.player.name === 'Opencoil', x.record.player.name); t.ok(!x.sim, 'a sim for Classic Era');
     t.ok(!x.ev.costs.length && !x.ev.judged && x.ev.simDps === null, 'costs without a sim'); t.ok(x.ev.facts.length >= 4, 'facts: ' + x.ev.facts.length);
     t.ok(/sim/i.test(x.ev.costNote + x.ev.notes.join()), 'no word about the missing sim');
     for (const k of ['searingPain', 'immolate', 'lifeTap', 'shadowburn', 'curseOfRecklessness']) t.ok(x.record.casts.some((c) => c.key === k), 'no cast of ' + k);
     t.ok(x.record.debuffs.some((d) => d.key === 'curseOfRecklessness'), 'Curse of Recklessness is not on the boss');
     t.say(x.ev.dps.toFixed(0) + ' dps; ' + x.ev.facts.map((f) => f.id + ' ' + f.you).join(', '));
+  },
+  dupPulls(o, t) {
+    const p = o.players[0];
+    t.ok(p.fights.map((f) => f.uid).join() === '1.2,1.3', 'fights ' + p.fights.map((f) => f.uid).join());
+    t.ok(o.rep.fights.length === new Set(o.rep.fights.map((f) => f.uid)).size, 'the same fight twice: ' + o.rep.fights.map((f) => f.uid).join());
+    t.say(p.list.map((x) => x.record.name + ' ' + x.ev.pct.toFixed(0) + '%').join(', '));
+  },
+  noCasts(o, t) {
+    const [a, b] = o.players[0].list;
+    t.ok(!a.record.noCasts && b.record.noCasts === true, 'noCasts: ' + a.record.noCasts + ', ' + b.record.noCasts);
+    t.ok(b.record.totals.damage > 10000, 'damage'); t.ok(!has(b, /^idle$|^stopped$|^taps$|^early:/), 'judged by casts that are not in the log: ' + costs(b));
+    t.ok(!b.ev.facts.some((f) => f.id === 'idle' && f.warn), 'idle time without casts: ' + JSON.stringify(fact(b, 'idle')));
+    t.ok(b.ev.facts.concat(b.ev.notes, [b.ev.costNote]).some((x) => /cast/i.test(typeof x === 'string' ? x : x.label)), 'no word about the missing casts');
+    t.ok(o.players[0].raid.rows.length === 2, 'rows');
+    t.say('costs ' + costs(b) + '; ' + b.ev.costNote + ' ' + b.ev.notes.join(' '));
+  },
+  levelling(o, t) {
+    const x = one(o);
+    t.ok(!x.sim && !x.ev.judged && x.ev.simDps === null && !x.ev.costs.length, 'compared with the sim');
+    t.ok(x.record.casts.some((c) => c.key === 'shadowBolt') && x.record.casts.some((c) => c.key === 'corruption'), 'low ranks are not known');
+    t.ok(x.ev.facts.length >= 4, 'facts');
+    t.say(x.ev.costNote + ' ' + x.ev.notes.join(' '));
+  },
+  wwwLink(o, t) { const x = one(o); t.ok(o.rep.game === 'forever', 'game ' + o.rep.game); t.ok(x.sim && x.ev.judged, 'no sim'); },
+  foreverLink(o, t) { const x = one(o); t.ok(o.rep.game !== 'forever' && x.record.game !== 'forever', 'game ' + o.rep.game); t.ok(!x.sim && !x.ev.judged, 'a sim for Classic Era'); t.say('game ' + o.rep.game); },
+  retAura(o, t) {
+    const x = one(o), row = Object.values(x.record.totals.byKey).find((r) => r.name === 'Retribution Aura');
+    t.ok(row && Math.abs(row.dmg - x.truth.aura) < 1 && row.casts === 0, 'Retribution Aura: ' + JSON.stringify(row) + ', really ' + x.truth.aura);
+    t.ok(x.ev.spells.some((y) => y.name === 'Retribution Aura'), 'not among the spells'); t.ok(x.character.buildKey === 'wrack_ds', x.character.buildKey); t.say(costs(x));
   },
   noWarlock(o, t) { t.ok(!o.rep.warlocks.length && !o.players.length, 'found a Warlock'); t.ok(o.rep.fights.length === 1, 'fights'); },
   noBoss(o, t) { t.ok(!o.players.length, 'trash taken for a boss'); },

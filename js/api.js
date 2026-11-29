@@ -1,5 +1,5 @@
-// Warcraft Logs' GraphQL API (v2, as the signed-in user). The token goes to these hosts only, see hostOf().
-import { GAME_HOSTS } from './config.js';
+// Warcraft Logs' GraphQL API (v2, as the signed-in user). The token goes to API_URL only, whatever game the report is of.
+import { API_URL, GAME_HOSTS } from './config.js';
 
 const PAGE_LIMIT = 10000; // events per page, the API's own maximum
 const MAX_PAGES = 60;
@@ -23,11 +23,6 @@ const TEXT = {
   host: 'This page does not know that game version of Warcraft Logs.',
   answer: 'Warcraft Logs sent an answer this page does not understand.',
 };
-
-export function hostOf(game) {
-  if (typeof game !== 'string' || !GAME_HOSTS.includes(game)) throw new ApiError('host', TEXT.host);
-  return `https://${game}.warcraftlogs.com/api/v2/user`;
-}
 
 const RATE = 'rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn }';
 
@@ -129,14 +124,14 @@ export function makeApi({ getToken, fetchFn, sleep, timeoutMs = TIMEOUT_MS, retr
   }
 
   async function query(game, text, variables = {}) {
-    const url = hostOf(game);
+    if (typeof game !== 'string' || !GAME_HOSTS.includes(game)) throw new ApiError('host', TEXT.host);
     const token = typeof getToken === 'function' ? await getToken() : null;
     if (!token) throw new ApiError('auth', TEXT.auth);
     const body = JSON.stringify({ query: text, variables });
     for (let attempt = 0; ; attempt++) {
       let answer;
       try {
-        answer = await once(url, token, body);
+        answer = await once(API_URL, token, body);
         if (answer.res.status >= 500 && attempt < retries) { await pause(1500); continue; }
       } catch (e) {
         if (attempt < retries) { await pause(1500); continue; }

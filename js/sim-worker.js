@@ -43,7 +43,7 @@ var itemsLoaded = false;
 // Worn items ([{ id, enchant }]) -> the sim's gear values: items, enchants and set bonuses added up, as the sim's own gear
 // builder does. A slot is known from the item itself. null when too little of it is known.
 function resolveGear(items) {
-  var WL = self.WL, out = { known: 0, unknown: [], sums: {}, slots: {}, enchants: {}, ok: false, enchantsUnknown: 0 };
+  var WL = self.WL, out = { known: 0, unknown: [], sums: {}, slots: {}, enchants: {}, ok: false, enchantsUnknown: 0, otherLevel: 0 };
   STATS.forEach(function (k) { out.sums[k] = 0; });
   if (!Array.isArray(items) || !items.length) return out;
   if (!itemsLoaded) { loadList(manifest.gearFiles); itemsLoaded = true; }
@@ -55,6 +55,7 @@ function resolveGear(items) {
     var free = it && has(SLOTS, it.slot) ? SLOTS[it.slot].filter(function (s) { return !out.slots[s]; })[0] : null;
     if (!free) { if (!it) out.unknown.push(id); return; }
     out.slots[free] = { id: id }; out.known++;
+    if (w.ilvl > 0 && it.ilvl > 0 && Number(w.ilvl) !== it.ilvl) out.otherLevel++;   // another version of the item than the one on the list
     var en = Math.floor(num(w.enchant, 0, 1e9, 0));
     if (en) { if (has(WL.ENCHANTS, en) && (WL.ENCHANTS[en].slots || []).indexOf(free) >= 0) out.enchants[free] = { id: en }; else out.enchantsUnknown++; }
   });
@@ -169,13 +170,15 @@ function makeRun(job) {
     gearUsed = 'custom';
   } else if (ch.gearMode === 'log' && ch.items) {
     var r = resolveGear(ch.items);
-    gearInfo = { known: r.known, unknown: r.unknown, enchantsUnknown: r.enchantsUnknown };
+    gearInfo = { known: r.known, unknown: r.unknown, enchantsUnknown: r.enchantsUnknown, otherLevel: r.otherLevel };
     if (r.ok) {
       cfg.gearMode = null;
       Object.keys(r.gear).forEach(function (k) { cfg.gear[k] = r.gear[k]; });
       cfg.gearBuilder = { on: true, slots: r.slots, enchants: r.enchants, manual: {} };
       gearUsed = 'log';
-      notes.push('Your gear from the log: ' + r.known + ' items' + (r.unknown.length ? ' (' + r.unknown.length + ' without caster stats or not in the sim\'s list)' : '') + '.');
+      notes.push('Your gear from the log: ' + r.known + ' items' + (r.unknown.length ? ' (' + r.unknown.length + ' without caster stats or not in the sim\'s list)' : '') + '.' +
+        (r.otherLevel ? ' ' + r.otherLevel + ' of them had another item level in the log than in the sim\'s list: their stats may differ.' : '') +
+        (Object.keys(r.enchants).length || r.enchantsUnknown ? '' : ' The log shows no enchants: none are counted.'));
     } else notes.push('The gear in the log could not be read: the sim uses its usual gear for this build.');
   }
   var race = WL.SIM_RACE_KEYS.indexOf(ch.race) >= 0 ? ch.race : WL.BASELINE_RACE;

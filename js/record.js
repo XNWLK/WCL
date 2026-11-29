@@ -41,7 +41,8 @@ function manaOf(e) {
   if (num(e.resourceActor) === 2) return null; // the target's
   const list = Array.isArray(e.classResources) ? e.classResources : isObj(e.classResources) ? [e.classResources] : [];
   for (const r of list) {
-    if (isObj(r) && num(r.type) === 0 && num(r.amount) !== null) return { mana: r.amount, max: num(r.max) ?? 0 };
+    // Classic Era logs write "0 of 0": the mana is unknown then, not zero
+    if (isObj(r) && num(r.type) === 0 && num(r.amount) !== null && num(r.max) > 0) return { mana: r.amount, max: r.max };
   }
   return null;
 }
@@ -109,7 +110,10 @@ function combatantOf(rep, fight, player, list) {
     if (['timestamp', 'fight', 'pin', 'expansion', 'faction', 'specID'].includes(k) || /ID$/.test(k) || k === 'constructor') continue;
     stats[k] = v;
   }
-  return { ts: best.timestamp, info: { gear, talents: best.talents ?? best.talentTree ?? null, auras, stats } };
+  // Forever: talents is empty, talentTree holds [{id, rank, nodeID}]
+  const filled = (v) => isObj(v) && Object.keys(v).length > 0;
+  const talents = filled(best.talents) ? best.talents : filled(best.talentTree) ? best.talentTree : best.talents ?? best.talentTree ?? null;
+  return { ts: best.timestamp, info: { gear, talents, specID: num(best.specID), auras, stats } };
 }
 
 // ---- main ----
@@ -378,51 +382,57 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     debuffSeen++;
     const g = groupFor(ownKey(id, name) ?? other(id), id, name, target);
     if (e.type === 'removedebuff') {
-      if (g.open) g.intervals.push({ start: g.open.start, end: t, applied: g.open.applied });
-      else if (!g.intervals.length) g.intervals.push({ start: 0, end: t, applied: [] }); // was on before the pull
+      if (g.open && g.open.id !== id) continue; // the rank that was just replaced comes off
+      if (g.open) g.intervals.push({ ...g.open, end: t });
+      else if (!g.intervals.length) g.intervals.push({ start: 0, end: t, applied: [], id }); // was on before the pull
       g.open = null;
+    } else if (g.open && g.open.id !== id) { // another rank takes its place
+      g.intervals.push({ ...g.open, end: t });
+      g.open = { start: t, applied: [t], id };
     } else if (g.open) {
       const last = g.open.applied[g.open.applied.length - 1];
       if (!(Math.abs(t - last) < 0.05)) g.open.applied.push(t);
     } else if (e.type === 'refreshdebuff' && !g.intervals.length) {
-      g.open = { start: 0, applied: [t] };
+      g.open = { start: 0, applied: [t], id };
     } else {
       const last = g.intervals[g.intervals.length - 1];
-      if (last && t - last.end <= 0.02) { // taken off and put on again in the same moment
+      if (last && last.id === id && t - last.end <= 0.02) { // taken off and put on again in the same moment
         g.intervals.pop();
-        g.open = { start: last.start, applied: [...last.applied, t] };
-      } else g.open = { start: t, applied: [t] };
+        g.open = { start: last.start, applied: [...last.applied, t], id };
+      } else g.open = { start: t, applied: [t], id };
     }
   }
+  // low ranks of some DoTs are shorter
+  const lengthOf = (key, id) => (deps.durationOf && num(deps.durationOf(key, id))) || num((spell(key) || {}).duration) || 0;
   const lastTick = (g) => dmg.reduce((m, d) => (d.pet === null && d.key === g.key && place(d.target) === place(g.target) && d.t > m ? d.t : m), -1);
   for (const g of groups.values()) {
     if (!g.open) continue;
     let end = dur;
-    const s = spell(g.key);
+    const len = lengthOf(g.key, g.open.id);
     const put = g.open.applied[g.open.applied.length - 1];
     const died = deathWithin(place(g.target), g.open.start, dur);
     if (died !== undefined) end = died;
-    else if (s && num(s.duration) > 0 && put !== undefined && !g.target.boss) end = Math.min(dur, Math.max(put + s.duration + 0.5, lastTick(g)));
-    g.intervals.push({ start: g.open.start, end, applied: g.open.applied });
+    else if (len > 0 && put !== undefined && !g.target.boss) end = Math.min(dur, Math.max(put + len + 0.5, lastTick(g)));
+    g.intervals.push({ ...g.open, end });
     g.open = null;
   }
 
   // no debuff lines although DoTs ticked: take casts and ticks instead
   const isDot = (key) => { const s = spell(key); return !!s && (s.kind === 'dot' || s.kind === 'bane' || s.kind === 'curse'); };
   const ticked = dmg.some((d) => d.pet === null && d.tick && isDot(d.key));
-  if (!debuffSeen && ticked) {
+  const debuffsRebuilt = !debuffSeen && ticked;
+  if (debuffsRebuilt) {
     warnings.push('The log gave no debuff lines. DoT times are rebuilt from casts and damage.');
     rebuild();
   }
   function rebuild() {
     for (const c of casts) {
       if (!isDot(c.key) || c.status !== 'done' || c.cut || c.missed || !c.target || friendly(c.target.id)) continue;
-      const s = spell(c.key);
       const g = groupFor(c.key, c.id, c.name, c.target);
-      const len = num(s.duration) > 0 ? s.duration : 0;
+      const len = lengthOf(c.key, c.id);
       const last = g.intervals[g.intervals.length - 1];
-      if (last && c.end <= last.end) { last.end = Math.max(last.end, c.end + len); last.applied.push(c.end); }
-      else g.intervals.push({ start: c.end, end: c.end + len, applied: [c.end] });
+      if (last && c.end <= last.end) { last.end = Math.max(last.end, c.end + len); last.applied.push(c.end); last.id = c.id; }
+      else g.intervals.push({ start: c.end, end: c.end + len, applied: [c.end], id: c.id });
     }
     for (const d of dmg) {
       if (d.pet !== null || !d.tick || !isDot(d.key) || !d.target) continue;
@@ -431,7 +441,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
       const g = groupFor(d.key, d.id, d.name, d.target);
       const near = g.intervals.find((iv) => d.t >= iv.start - 0.1 && d.t <= iv.end + every * 1.5);
       if (near) near.end = Math.max(near.end, d.t);
-      else g.intervals.push({ start: Math.max(0, d.t - every), end: d.t, applied: [] });
+      else g.intervals.push({ start: Math.max(0, d.t - every), end: d.t, applied: [], id: d.id });
       g.intervals.sort((a, b) => a.start - b.start);
     }
     for (const g of groups.values()) {
@@ -445,7 +455,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     }
   }
   const clip = (list) => list
-    .map((iv) => ({ ...iv, start: round(Math.max(0, iv.start)), end: round(Math.min(dur, iv.end)) }))
+    .map(({ start, end, ...more }) => ({ start: round(Math.max(0, start)), end: round(Math.min(dur, end)), ...more }))
     .filter((iv) => iv.end > iv.start);
   const debuffs = [];
   for (const g of groups.values()) {
@@ -540,6 +550,13 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     }
   }
 
+  // Some logs hold no cast lines at all. A hit in the first seconds may belong to a cast before the log's range.
+  const noCasts = !castEvents.length && dmg.some((d) => {
+    const s = d.pet === null && !d.tick && d.t > 4 ? spell(d.key) : null;
+    return !!s && (s.kind === 'direct' || s.hybrid === true);
+  });
+  if (noCasts) warnings.push('The log has no cast lines for this fight, only damage.');
+
   if (skipped) warnings.push(`${skipped} log line${skipped === 1 ? '' : 's'} of an unknown kind ${skipped === 1 ? 'was' : 'were'} left out.`);
   if (!combatant) warnings.push('The log has no gear and talent information for this fight.');
 
@@ -547,7 +564,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     game: rep.game, code: rep.code, uid: fight.uid, name: fight.name, encounterID: fight.encounterID, kill: fight.kill,
     dur, start: fight.start, size: fight.size, bossPct: fight.bossPct,
     player: { id: player.id, name: str(player.name), server: str(player.server) },
-    pets, bosses: bosses.list, warlocks, otherCoe, casts: finalCasts, dmg, debuffs, buffs, mana, deaths,
+    pets, bosses: bosses.list, warlocks, otherCoe, noCasts, debuffsRebuilt, skipped, casts: finalCasts, dmg, debuffs, buffs, mana, deaths,
     combatant: combatant ? combatant.info : null, totals, dps: totals.damage / dur, warnings,
   };
 }

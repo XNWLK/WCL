@@ -1,4 +1,5 @@
 // Who is being compared: build, talents, race and gear, guessed from a log record (or chosen by the visitor).
+import { rankOf } from './spells.js';
 // Pure functions, no sim files needed: the small tables below are checked against the vendored sim by tools/check-sim.mjs.
 
 /** The sim's ready builds (key, name, demon, sacrificed demon, talents). */
@@ -100,14 +101,57 @@ export function simWhyNot(record) {
   if (!isObj(record)) return 'There is no fight to compare.';
   if (record.game !== 'forever') return 'The sim only covers WoW: Forever. Other versions of the game have other spells and talents.';
   if (!(Number(record.dur) >= 5)) return 'This fight is too short to compare.';
+  const lv = levelOf(record);
+  if (lv.sure && lv.level < MAX_LEVEL) return lv.text;
   return '';
 }
 export function simSupported(record) { return simWhyNot(record) === ''; }
 
+// ---------- level ----------
+const MAX_LEVEL = 60;
+// Spells a level-60 player keeps at the highest rank. Not Life Tap and curses (lower ranks are cast on purpose), which only
+// show that a level has been reached.
+const FULL_RANK = new Set(['shadowBolt', 'immolate', 'corruption', 'baneOfAgony', 'searingPain', 'soulFire', 'deathCoil', 'shadowburn', 'incinerate', 'siphonLife', 'drainLife']);
+/**
+ * The level of the character: from the talent points (points = level - 9), else from the ranks of the spells used.
+ * -> { level: 10..60 | null, sure, text }. sure and below 60: the sim does not cover it. Not sure: compare, but say text.
+ */
+export function levelOf(record) {
+  const info = isObj(record) && isObj(record.combatant) ? record.combatant : null, read = readTalents(info ? info.talents : null);
+  if (read && read.points >= POINTS) return { level: MAX_LEVEL, sure: true, text: '' };
+  if (read && read.points >= 1) {
+    const level = read.points + 9;
+    return { level, sure: true, text: `This Warlock had ${read.points} talent point${read.points === 1 ? '' : 's'}, so about level ${level}: the sim only knows level 60.` };
+  }
+  // Per spell: the highest rank used, and how often the spell was used at all.
+  const used = new Map();
+  const see = (key, id) => {
+    const r = typeof key === 'string' ? rankOf(key, id) : null;
+    if (!r) return;
+    const u = used.get(key);
+    if (!u) used.set(key, { n: 1, best: r }); else { u.n++; if (r.level > u.best.level) u.best = r; }
+  };
+  const rows = (x) => (isObj(record) && Array.isArray(record[x]) ? record[x] : []);
+  for (const c of rows('casts')) if (c && c.status !== 'stopped') see(c.key, c.id);
+  for (const d of rows('dmg')) if (d && (d.pet === null || d.pet === undefined)) see(d.key, d.id);
+  let floor = 1, ceiling = MAX_LEVEL + 1, clear = 0, last = 0, top = 0;
+  for (const [key, u] of used) {
+    floor = Math.max(floor, u.best.level);                         // this rank can be cast, so at least this level
+    if (!FULL_RANK.has(key) || u.n < 2) continue;
+    if (u.best.next === null) { if (u.best.level === MAX_LEVEL) top++; continue; }
+    ceiling = Math.min(ceiling, u.best.next);
+    if (u.best.next <= 54) clear++; else if (u.best.next === MAX_LEVEL) last++;
+  }
+  const low = Math.min(floor, ceiling - 1);
+  if (clear >= 2 && floor < 54) return { level: low, sure: true, text: floor < ceiling ? `The spell ranks used are those of about level ${floor} to ${ceiling - 1}: the sim only knows level 60.` : `The spell ranks used are those of about level ${floor}: the sim only knows level 60.` };
+  if (clear >= 1 || (last >= 1 && !top)) return { level: null, sure: false, text: 'Some spells were cast at a lower rank than a level 60 Warlock has. If this Warlock was not level 60, the comparison is not fair: the sim only knows level 60.' };
+  return { level: top ? MAX_LEVEL : null, sure: top > 0, text: '' };
+}
+
 // ---------- talents out of a log ----------
-// Formats seen or thinkable: per-tree totals ([{id: 35}, {id: 11}, {id: 5}], [35, 11, 5], "35/11/5"), or one entry per talent
+// Forever logs: [{ id, rank, nodeID }], nodeID being the sim's talent id. Other formats seen or thinkable: per-tree totals ([{id: 35}, {id: 11}, {id: 5}], [35, 11, 5], "35/11/5"), or one entry per talent
 // with one of its ids and (perhaps) its rank. Anything else -> null.
-/** -> { talents|null, split: [a, d, x]|null } or null. talents only when all 51 points are known. */
+/** -> { talents|null, split: [a, d, x]|null, seen|null, points|null } or null. talents only when exactly 51 known points. */
 export function readTalents(raw) {
   try { return readTalentsInner(raw, 0); } catch { return null; }
 }
@@ -124,12 +168,13 @@ function readTalentsInner(raw, depth) {
     if (three.every((n) => Number.isInteger(n) && n >= 0 && n <= POINTS + 10)) return splitResult(three);
   }
   const points = new Map();
-  let ranksKnown = true;
+  let ranksKnown = true, strange = 0;                           // strange: points in talents that are not on the list
   const note = (id, rank) => {
     const key = TALENT_BY_ID.get(id);
     if (!key) return false;
     const max = TALENTS.get(key).ranks;
     let p = toNum(rank);
+    if (p === 0) return true;                                    // not taken
     if (!Number.isInteger(p) || p < 1) { p = max; if (max > 1) ranksKnown = false; }
     points.set(key, Math.min(max, Math.max(points.get(key) || 0, p)));
     return true;
@@ -138,7 +183,9 @@ function readTalentsInner(raw, depth) {
     for (const e of list.slice(0, 300)) {
       if (!isObj(e)) { note(toNum(e)); continue; }
       const rank = e.rank ?? e.points ?? e.ranks ?? e.currentRank ?? e.pointsSpent;
-      for (const f of ['id', 'talentID', 'talentId', 'definitionID', 'definitionId', 'spellID', 'spellId', 'guid', 'abilityGameID', 'entryID', 'nodeID']) if (note(toNum(e[f]), rank)) break;
+      let hit = false;
+      for (const f of ['nodeID', 'id', 'talentID', 'talentId', 'definitionID', 'definitionId', 'spellID', 'spellId', 'guid', 'abilityGameID', 'entryID']) if ((hit = note(toNum(e[f]), rank))) break;
+      if (!hit && Number.isInteger(toNum(rank)) && toNum(rank) > 0 && toNum(rank) <= 5) strange += toNum(rank);
     }
   } else {
     for (const f of ['talents', 'talentTree', 'trees', 'list']) if (raw[f] != null) { const r = readTalentsInner(raw[f], depth + 1); if (r) return r; }
@@ -148,13 +195,14 @@ function readTalentsInner(raw, depth) {
   const talents = {};
   for (const [k, p] of [...points].sort((a, b) => (a[0] < b[0] ? -1 : 1))) talents[k] = p;
   const split = talentSplit(talents), total = split[0] + split[1] + split[2];
-  if (ranksKnown && total === POINTS) return { talents, split, seen: talents };
-  return { talents: null, split: null, seen: talents };        // some of them: good for choosing the build, not for playing them
+  const sum = ranksKnown ? total + strange : null;
+  if (ranksKnown && total === POINTS && !strange) return { talents, split, seen: talents, points: sum };
+  return { talents: null, split: null, seen: talents, points: sum };        // some of them: good for choosing the build, not for playing them
 }
-function splitResult(s) { const t = s[0] + s[1] + s[2]; return t >= 1 && t <= POINTS + 10 ? { talents: null, split: s, seen: null } : null; }
+function splitResult(s) { const t = s[0] + s[1] + s[2]; return t >= 1 && t <= POINTS + 10 ? { talents: null, split: s, seen: null, points: t } : null; }
 
 // ---------- evidence ----------
-function emptyEvidence() { return { casts: new Map(), dmg: new Map(), buffs: new Set(), pets: new Map(), seconds: 0 }; }
+function emptyEvidence() { return { casts: new Map(), dmg: new Map(), buffs: new Set(), pets: new Map(), incubus: false, seconds: 0 }; }
 function addEvidence(ev, record) {
   if (!isObj(record)) return ev;
   ev.seconds += Math.max(0, Number(record.dur) || 0);
@@ -173,8 +221,11 @@ function addEvidence(ev, record) {
   for (const a of auras) if (a && AURA_IDS.has(toNum(a.id))) ev.buffs.add(AURA_IDS.get(toNum(a.id)));
   for (const d of Array.isArray(record.debuffs) ? record.debuffs : []) if (d && typeof d.key === 'string') ev.buffs.add(d.key);
   if (Array.isArray(record.pets)) for (const p of record.pets) {
-    const m = /imp|succubus|felhunter|voidwalker/.exec(String((p && p.kind) || '').toLowerCase());
-    if (m) ev.pets.set(m[0], (ev.pets.get(m[0]) || 0) + 1);
+    const m = /^(imp|succubus|incubus|felhunter|voidwalker)$/.exec(p && typeof p.kind === 'string' ? p.kind.toLowerCase() : '');
+    if (!m) continue;
+    if (m[0] === 'incubus') ev.incubus = true;
+    const kind = m[0] === 'incubus' ? 'succubus' : m[0];         // the same demon in another shape
+    ev.pets.set(kind, (ev.pets.get(kind) || 0) + 1);
   }
   return ev;
 }
@@ -241,6 +292,7 @@ export function guessCharacter(record, { records } = {}) {
     talents = read.talents;
     sure.talents = !!talents;
     sure.build = !!talents && ranked[0].s >= 40;
+    if (!talents) notes.push('Only a part of the talents is known: the sim uses the talents of the build.');
     if (talents && !sure.build) notes.push(`Your talents (${read.split.join('/')}) are closest to the build ${buildOf(key).name}; the sim plays your talents with that build's priority list.`);
   } else if (read && read.split) {
     const away = (b) => talentSplit(b.talents).reduce((n, p, i) => n + Math.abs(p - read.split[i]), 0);
@@ -262,15 +314,18 @@ export function guessCharacter(record, { records } = {}) {
   sure.race = race !== 'none';
   if (!sure.race) notes.push('Your race is not known from the log: the sim uses no racial ability.');
 
-  if (pet && pet !== 'other' && build.pet !== pet) notes.push(`Your ${PET_NAME[pet]} was out; ${build.name} is played with ${build.pet ? 'the ' + PET_NAME[build.pet] : 'no demon'} in the sim${talents ? ' by default, here with yours' : ''}.`);
+  if (pet && pet !== 'other' && build.pet !== pet) notes.push(`Your ${pet === 'succubus' && ev.incubus ? 'Incubus' : PET_NAME[pet]} was out; ${build.name} is played with ${build.pet ? 'the ' + PET_NAME[build.pet] : 'no demon'} in the sim${talents ? ' by default, here with yours' : ''}.`);
   if (!pet && build.pet && ev.seconds >= 30) notes.push(`No demon did damage; the sim's ${build.name} has the ${PET_NAME[build.pet]} out${talents ? ' by default, here none' : ''}.`);
+
+  const lv = levelOf(mine);
+  if (lv.text) notes.push(lv.text);
 
   const items = [];
   const gearList = isObj(mine.combatant) && Array.isArray(mine.combatant.gear) ? mine.combatant.gear : [];
   for (const g of gearList.slice(0, 24)) {
     if (!isObj(g)) continue;
     const id = toNum(g.id), enchant = toNum(g.enchant);
-    if (Number.isInteger(id) && id > 0 && id < 1e9) items.push({ slot: Number.isInteger(toNum(g.slot)) ? toNum(g.slot) : null, id, enchant: Number.isInteger(enchant) && enchant > 0 && enchant < 1e9 ? enchant : 0 });
+    if (Number.isInteger(id) && id > 0 && id < 1e9) items.push({ slot: Number.isInteger(toNum(g.slot)) ? toNum(g.slot) : null, id, enchant: Number.isInteger(enchant) && enchant > 0 && enchant < 1e9 ? enchant : 0, ilvl: toNum(g.ilvl) > 0 ? toNum(g.ilvl) : 0 });
   }
   const gearKnown = items.length >= 8;
   sure.gear = items.length >= 12;
@@ -318,6 +373,6 @@ export function simCharacter(character) {
   const c = makeCharacter({}, character), out = { buildKey: c.buildKey, race: c.race, gearMode: c.gearMode };
   if (c.talents) { out.talents = c.talents; out.pet = c.pet; out.sacrifice = c.sacrifice; }
   if (c.gearMode === 'custom') out.gear = c.gear;
-  if (c.gearMode === 'log') out.items = c.items.map((i) => ({ id: Number(i && i.id) || 0, enchant: Number(i && i.enchant) || 0 })).sort((x, y) => x.id - y.id || x.enchant - y.enchant);
+  if (c.gearMode === 'log') out.items = c.items.map((i) => ({ id: Number(i && i.id) || 0, enchant: Number(i && i.enchant) || 0, ilvl: Number(i && i.ilvl) || 0 })).sort((x, y) => x.id - y.id || x.enchant - y.enchant);
   return out;
 }

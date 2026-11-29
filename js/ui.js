@@ -165,6 +165,8 @@ export function fightView(x, o) {
   head.append(el('div', { className: 'fighthead' }, el('h2', { id: 'fightTitle', tabIndex: -1 }, r.name), ' ', resultTag(r),
     ' ', el('span', { className: 'hint' }, r.player && r.player.name ? r.player.name : '')), tiles);
   if (compared || x.simText) head.append(status);
+  const isCastNote = function (n) { return /^This log holds no casts/.test(n); };          // said at the top instead of in the notes
+  if (r.noCasts) head.append(el('p', { className: 'notice castnote' }, (x.ev.notes || []).find(isCastNote) || 'This log holds no casts for this fight, so your casting cannot be judged.'));
   root.append(head, middle, el('div', { className: 'panel' }, el('h2', null, 'Timeline'), o.timeline), spells, notes);
 
   function say() { if (status.textContent !== simLine(x)) status.textContent = simLine(x); }
@@ -184,8 +186,9 @@ export function fightView(x, o) {
     spells.replaceChildren(el('h2', null, 'Spells'), spellTable(x, o.spells, done));
 
     const ul = el('ul', { className: 'notes' });
-    (ev.notes || []).forEach(function (n) { ul.append(el('li', null, String(n))); });
-    notes.hidden = !(ev.notes || []).length;
+    const list = (ev.notes || []).filter(function (n) { return !(r.noCasts && isCastNote(n)); });
+    list.forEach(function (n) { ul.append(el('li', null, String(n))); });
+    notes.hidden = !list.length;
     notes.replaceChildren(el('h2', null, 'Notes'), ul);
   }
   update();

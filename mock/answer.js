@@ -350,6 +350,7 @@ export function makeAnswer(sets, opt = {}) {
     if (opt.delay) await new Promise((r) => setTimeout(r, opt.delay));
     if (u.protocol !== 'https:' || !/^[a-z]+\.warcraftlogs\.com$/.test(u.hostname) || u.port) no('request to ' + u.origin);
     if (/token|key|secret/i.test(u.search)) no('something secret in the address');
+    if (!['www', 'vanilla', 'classic', 'fresh', 'sod'].includes(u.hostname.split('.')[0])) { no('request to ' + u.hostname + ', which has no API'); return reply(404, '<!doctype html><title>Not Found</title>', { 'Content-Type': 'text/html' }); }
     if (u.pathname !== '/api/v2/user') { no('request to ' + u.pathname); return reply(404, '{"error":"not found"}'); }
     if (String(init.method).toUpperCase() !== 'POST') no('method ' + init.method);
     const h = new Headers(init.headers || {});
