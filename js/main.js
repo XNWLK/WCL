@@ -12,6 +12,8 @@ import { evaluate, evaluateRaid } from './evaluate.js';
 import { reportHead, characterPanel, gameName } from './ui.js';
 import { fightView, raidTabs } from './reviewui.js';
 import { makeTimeline } from './timeline.js';
+import { loadXnrt, makeXnrtCode } from './xnrt.js';
+import { xnrtPanel } from './xnrtui.js';
 
 // The review's parts; the page works without them.
 const extra = { analyze: null, reviewText: null, raidReview: null, compare: null };
@@ -96,6 +98,8 @@ function clearResult() {
   state.rep = null; state.player = null; state.list = []; state.current = null; state.view = null; state.picked = new Set();
   recordCache.clear();
   $('result').hidden = true;
+  $('xnrt').hidden = true;
+  $('xnrt').replaceChildren();
 }
 
 async function check() {
@@ -126,8 +130,11 @@ async function open(api, link, sample) {
     if (job !== state.job) return;
     state.rep = rep;
     $('sampleNote').hidden = !sample;
+    xnrt(api, rep);
+    $('report').hidden = !rep.warlocks.length;
     if (!rep.warlocks.length) {
-      message('No Warlock in this report', 'This page only looks at Warlocks. Try a report with one in it.', true);
+      message('No Warlock in this report', 'This page only looks at Warlocks. Try a report with one in it.' + (rep.fights.some(function (f) { return f.encounterID > 0; }) ? ' A raid log code for XNRT can still be made below.' : ''), true);
+      $('result').hidden = false;
       return;
     }
     const bySource = rep.warlocks.find(function (w) { return w.id === ownerOf(rep, link.source); });
@@ -142,6 +149,24 @@ async function open(api, link, sample) {
     if (job === state.job) progress('');
     $('go').disabled = false; $('demo').disabled = false;
   }
+}
+
+// --- For XNRT: the whole report as a raid log code (js/xnrt.js), on its button only ---------------
+function xnrt(api, rep) {
+  $('xnrt').replaceChildren(xnrtPanel({ rep: rep, make: async function (tell) {
+    try {
+      const data = await loadXnrt(api, rep, tell);
+      return state.rep === rep ? makeXnrtCode(rep, data) : null;      // another report since: nothing
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.kind === 'auth' && !state.sample) { signOut(); account(true); }
+        throw new Error(e.message + (e.kind === 'auth' ? ' ' + HELP.auth : ''));
+      }
+      console.error(e);
+      throw new Error('Something went wrong on this page. Reload it and try again.');
+    }
+  } }));
+  $('xnrt').hidden = false;
 }
 
 // A link can point at a Warlock's demon; then its owner is meant.

@@ -24,6 +24,10 @@ const T = {
     archiveStatus: S({ type: 'ReportArchiveStatus' }),
     masterData: S({ type: 'ReportMasterData', args: { translate: 'Boolean' } }),
     fights: S({ type: 'ReportFight', args: { difficulty: 'Int', encounterID: 'Int', fightIDs: '[Int]', killType: 'KillType', translate: 'Boolean' } }),
+    table: S({ args: {
+      abilityID: 'Float', dataType: 'TableDataType', death: 'Int', difficulty: 'Int', encounterID: 'Int', endTime: 'Float', fightIDs: '[Int]',
+      filterExpression: 'String', hostilityType: 'HostilityType', killType: 'KillType', sourceID: 'Int', startTime: 'Float', targetID: 'Int',
+      translate: 'Boolean', viewBy: 'ViewType', viewOptions: 'Int', wipeCutoff: 'Int' } }),
     playerDetails: S({ args: { difficulty: 'Int', encounterID: 'Int', endTime: 'Float', fightIDs: '[Int]', killType: 'KillType', startTime: 'Float', translate: 'Boolean', includeCombatantInfo: 'Boolean' } }),
     events: S({ type: 'ReportEventPaginator', args: {
       abilityID: 'Float', dataType: 'EventDataType', death: 'Int', difficulty: 'Int', encounterID: 'Int', endTime: 'Float',
@@ -64,6 +68,8 @@ const ENUMS = {
   EventDataType: ['All', 'Buffs', 'Casts', 'CombatantInfo', 'DamageDone', 'DamageTaken', 'Deaths', 'Debuffs', 'Dispels', 'Healing', 'Interrupts', 'Resources', 'Summons', 'Threat'],
   HostilityType: ['Friendlies', 'Enemies'],
   KillType: ['All', 'Encounters', 'Kills', 'Trash', 'Wipes'],
+  TableDataType: ['Summary', 'Buffs', 'Casts', 'DamageDone', 'DamageTaken', 'Deaths', 'Debuffs', 'Dispels', 'Healing', 'Interrupts', 'Resources', 'Summons', 'Survivability', 'Threat'],
+  ViewType: ['Default', 'Ability', 'Source', 'Target'],
 };
 
 // ---------- a small GraphQL reader: one query operation, aliases, arguments, variables, fragments, @include / @skip ----------
@@ -259,6 +265,35 @@ function answerEvents(set, args, opt, st) {
   }
   return { data: data.map((e) => out(e, args)), nextPageTimestamp: next };
 }
+// A table of one kind (only DamageDone, Healing and DamageTaken): {data: {entries: [{name, id, guid, type, icon, total, pets?}], totalTime}}.
+// Damage done and healing per player with the demons' part inside (and listed under pets), damage taken per player hit.
+// The shape is the one Warcraft Logs is believed to send; not yet compared with a real answer.
+function answerTable(set, args) {
+  const rep = set.report, ctx = set._ctx || (set._ctx = { friendly: friendlyIds(rep), actors: new Map(rep.masterData.actors.map((a) => [a.id, a])) });
+  const type = args.dataType || 'Summary';
+  if (!['DamageDone', 'Healing', 'DamageTaken'].includes(type)) throw new Refused('mock: table ' + type + ' not supported');
+  const from = args.startTime != null ? args.startTime : 0, to = args.endTime != null ? args.endTime : Infinity;
+  const fights = args.fightIDs ? new Set([].concat(args.fightIDs)) : null;
+  const owner = (id) => { const a = ctx.actors.get(id); return a && a.type === 'Pet' && a.petOwner != null ? a.petOwner : id; };
+  const rows = new Map(), pets = new Map();
+  for (const e of set.events) {
+    if (!e || e.timestamp < from || e.timestamp > to || (fights && !fights.has(e.fight))) continue;
+    let who, amount;
+    if (type === 'Healing') { if (e.type !== 'heal' || !ctx.friendly.has(e.sourceID)) continue; who = e.sourceID; amount = e.amount || 0; }
+    else if (type === 'DamageDone') { if (e.type !== 'damage' || !ctx.friendly.has(e.sourceID) || ctx.friendly.has(e.targetID)) continue; who = e.sourceID; amount = (e.amount || 0) + (e.absorbed || 0); }
+    else { if (e.type !== 'damage' || !ctx.friendly.has(e.targetID)) continue; who = e.targetID; amount = (e.amount || 0) + (e.absorbed || 0); }
+    const top = type === 'DamageTaken' ? who : owner(who);
+    rows.set(top, (rows.get(top) || 0) + amount);
+    if (top !== who) { const m = pets.get(top) || new Map(); m.set(who, (m.get(who) || 0) + amount); pets.set(top, m); }
+  }
+  const entry = (id, total) => { const a = ctx.actors.get(id) || {}; return { name: a.name, id, guid: a.gameID || id, type: a.subType || a.type, icon: a.icon || '', total }; };
+  const entries = [...rows].map(([id, total]) => {
+    const o = entry(id, total);
+    if (pets.has(id)) o.pets = [...pets.get(id)].map(([p, t]) => entry(p, t));
+    return o;
+  }).sort((a, b) => b.total - a.total);
+  return { data: { entries, totalTime: Number.isFinite(to) ? to - from : 0 } };
+}
 const RESOURCES = ['classResources', 'resourceActor', 'hitPoints', 'maxHitPoints', 'spellPower', 'attackPower', 'armor', 'x', 'y', 'facing', 'mapID', 'itemLevel'];
 function out(e, args) {
   if (!e || typeof e !== 'object') return e;
@@ -322,6 +357,9 @@ export function makeAnswer(sets, opt = {}) {
       if (obj.archiveStatus && obj.archiveStatus.isArchived && !obj.archiveStatus.isAccessible) { st.errors.push({ message: 'This report has been archived. You must have a subscription to view it.', path }); return null; }
       if (opt.refuseFilter && args.filterExpression) { st.errors.push({ message: 'Invalid filter expression.', path }); return null; }
       v = answerEvents(obj.__set, args, opt, st);
+    } else if (typeName === 'Report' && f.name === 'table') {
+      if (obj.archiveStatus && obj.archiveStatus.isArchived && !obj.archiveStatus.isAccessible) { st.errors.push({ message: 'This report has been archived. You must have a subscription to view it.', path }); return null; }
+      v = answerTable(obj.__set, args);
     } else if (typeName === 'Report' && f.name === 'fights') {
       v = obj.fights;
       if (v && args.fightIDs) v = v.filter((x) => args.fightIDs.includes(x.id));

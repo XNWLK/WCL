@@ -411,3 +411,12 @@ footer a:hover { color: var(--gold); }
 @media (forced-colors: active) {
   .tl rect, .bar rect, .plot svg, .stripplot svg, .legend svg { forced-color-adjust: none; }
 }
+
+/* For XNRT: the raid log code */
+.xnrt-out { margin-top: 12px; }
+.xnrt-out:empty { display: none; }
+.xnrt-out .bad { margin: 0; color: var(--bad); }
+.xnrt-code { display: block; width: 100%; resize: vertical; margin: 6px 0 0; font: 12px/1.4 ui-monospace, Consolas, monospace; word-break: break-all; }
+.xnrt-copied { font-size: 13px; color: var(--good); }
+.xnrt-how { margin: 10px 0 0; font-size: 14px; }
+.xnrt-out .notice { margin: 10px 0 0; }

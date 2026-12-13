@@ -84,7 +84,7 @@ export async function loadReport(api, link) {
   }
   warlocks.sort((a, b) => a.name.localeCompare(b.name));
   return {
-    game: gameOf(num(master.gameVersion), link.game), gameVersion: num(master.gameVersion), code: link.code, title: str(report.title), startTime: num(report.startTime) ?? 0,
+    game: gameOf(num(master.gameVersion), link.game), gameVersion: num(master.gameVersion), code: link.code, title: str(report.title), startTime: num(report.startTime) ?? 0, endTime: num(report.endTime),
     zone: isObj(report.zone) ? { id: num(report.zone.id), name: str(report.zone.name) } : null,
     visibility: str(report.visibility), rate, fights, warlocks, actors, abilities,
   };
