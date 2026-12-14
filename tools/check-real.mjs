@@ -69,7 +69,7 @@ function badTexts(v, bad, where = '', depth = 0) {
   else if (v && typeof v === 'object') for (const k of Object.keys(v)) badTexts(v[k], bad, where + '.' + k, depth + 1);
 }
 
-// Warcraft Logs' own damage table of Ironhide Devilsaur (16), kills only (main measured them)
+// Warcraft Logs' own damage table of player 16, kills only (measured on the site)
 const TABLE = { 16: { 1: 96301, 5: 97057, 11: 102756, 14: 166143, 17: 112946, 21: 158428, 25: 191560, 30: 74483, 36: 251818, 41: 153111, 46: 201567, 48: 208171 } };
 const PULLS = 19, KILLS = 12;
 
