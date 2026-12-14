@@ -43,6 +43,7 @@ export function simFight({ build, dur, seed, targets, set, noDemon }) {
   if (!ready) throw new Error('no build ' + build);
   const b = noDemon ? { ...JSON.parse(JSON.stringify(ready)), pet: null, sacrifice: null, rotation: ready.rotation.filter((a) => a !== 'searingPainBrand' && a !== 'lifeTapPet') } : ready;
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
+  cfg.gearMode = 'preBis';                                    // the sim's page wears Phase 1 BiS since v252; the fake fights (and their logged gear) stay in Pre-BiS
   if (set) {
     for (const [part, keys] of [['buffs', set.buffs], ['consumables', set.cons], ['debuffs', set.debuffs]]) for (const k of Object.keys(cfg[part])) cfg[part][k].on = keys.includes(k);
   }
@@ -258,7 +259,7 @@ export const BUFF_AURAS = {
   arcaneIntellect: [23028, 'Arcane Brilliance'], markOfTheWild: [21850, 'Gift of the Wild'], fortitude: [21564, 'Prayer of Fortitude'], divineSpirit: [27681, 'Prayer of Spirit'],
   blessingOfKings: [25898, 'Greater Blessing of Kings'], concentrationAura: [19746, 'Concentration Aura'], blessingOfWisdom: [25918, 'Greater Blessing of Wisdom'], manaSpring: [10494, 'Mana Spring'],
   moonkinAura: [24907, 'Moonkin Aura'], flaskSupremePower: [17628, 'Supreme Power'], greaterArcaneElixir: [17539, 'Greater Arcane Elixir'], shadowPower: [11474, 'Shadow Power'], firePower: [7844, 'Fire Power'],
-  elixirOwl: [1250940, 'Elixir of the Owl'], elixirSages: [1250941, 'Elixir of Sages'], greaterMageblood: [1250948, 'Greater Mageblood Elixir'], bakedSalmon: [1249520, 'Well Fed'],
+  elixirMongoose: [17538, 'Elixir of the Mongoose'], greaterMageblood: [1250948, 'Greater Mageblood Elixir'], bakedSalmon: [1249520, 'Well Fed'],
 };
 const WEAPON = { wizardOil: 2627, brilliantWizardOil: 2628 };
 const BOSS_AURAS = { sunderArmor: [11597, 'Sunder Armor'], faerieFire: [9907, 'Faerie Fire'], judgementOfWisdom: [20355, 'Judgement of Wisdom'], curseOfRecklessness: [11717, 'Curse of Recklessness'], coeOther: [1311680, 'Curse of the Elements'] };
@@ -416,8 +417,9 @@ export class Report {
     });
     for (const a of f.actions) {
       const ab = this.spell(a.key, c.ranks), T = tgt(a.tgt), base = Object.assign({ sourceID: me.id }, T, { abilityGameID: ab });
-      if (a.cast > 0) push(a.t, Object.assign({ type: 'begincast' }, base));
-      if (a.stopped) { if (!c.noCasts) truth.stopped++; continue; }
+      const begun = a.cast > 0 ? push(a.t, Object.assign({ type: 'begincast' }, base)) : null;
+      // a stopped cast that would still be running at the end of the fight, with nothing after it, is a cut cast in a log (not stopped)
+      if (a.stopped) { if (!c.noCasts && begun && !(a.t + a.cast > dur - 0.1 && !f.actions.some((b) => b.t > a.t && b.t <= dur))) truth.stopped++; continue; }
       const done = a.channel || !a.cast ? a.t : a.end;
       if (done > dur) continue;
       const ok = push(done, Object.assign({ type: 'cast' }, base, res(a)));

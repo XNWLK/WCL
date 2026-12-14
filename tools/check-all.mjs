@@ -170,7 +170,7 @@ function analysisAlways(x, t, at) {
   t.ok(Array.isArray(A.good) && A.good.length <= 4, at + ' good');
   if (!x.sim) { t.ok(!A.split && !A.luck, at + ' split or luck without a sim'); t.ok(!A.curve || !list(A.curve.sim).length, at + ' a sim curve without a sim'); }
   for (const k of ['split', 'curve', 'phases', 'opener', 'gaps', 'waits', 'stopped', 'dots', 'cooldowns', 'procs', 'mana', 'luck', 'demon']) if (A[k] === null) t.ok(A.why && typeof A.why[k] === 'string' && A.why[k].length > 10, at + ' ' + k + ' is missing without a reason');
-  if (A.split) { const S = A.split; if (S.replay != null) { t.near(S.luck, S.you - S.replay, 0.2, at + ' luck'); t.near(S.play, S.sim - S.replay, 0.2, at + ' play'); } t.near(S.you, r.dps, 0.6, at + ' your dps in the split'); }
+  if (A.split) { const S = A.split; if (S.replay != null) { t.near(S.luck, S.you - S.replay, 0.2, at + ' luck'); t.near(S.play, S.sim - S.replay, 0.2, at + ' play'); } const one = x.review && x.review.replay && x.review.replay.left && x.review.replay.left.casts > 0 && Number.isFinite(x.review.replay.youBossDps); t.near(S.you, one ? x.review.replay.youBossDps : r.dps, 0.6, at + ' your dps in the split' + (one ? ' (main target alone)' : '')); }
   if (A.curve && list(A.curve.you).length) {
     const y = A.curve.you; t.ok(y.every((v, i) => !i || v >= y[i - 1] - 1e-6), at + ' your curve falls');
     t.near(y[y.length - 1], r.totals.damage, 0.02 * r.totals.damage + 1, at + ' end of your curve');
@@ -356,7 +356,7 @@ const expect = {
     t.ok(d && Math.abs(d.t - 75) < 0.1 && d.until > 104 && d.until < 110, 'death ' + JSON.stringify(d));
     t.ok(has(x, /^dead$/), 'no cost for being dead: ' + costs(x)); t.ok(!has(x, /^idle$/), 'the time dead counts as idle: ' + costs(x)); t.say(costs(x));
   },
-  twoBosses(o, t) { const x = one(o); t.ok(x.record.bosses.length === 2, x.record.bosses.length + ' bosses'); t.ok(!x.ev.dotsJudged, 'DoTs judged on two bosses'); t.ok(!has(x, /^dot:|^early:|^coe$/), costs(x)); t.say(costs(x)); },
+  twoBosses(o, t) { const x = one(o); t.ok(x.record.bosses.length === 2, x.record.bosses.length + ' bosses'); const w = x.ev.dotWindow || {}, n = Array.isArray(w.bosses) ? w.bosses.length : w.bosses; t.ok(x.ev.dotsJudged && n === 2, 'DoTs on two bosses not judged together: ' + JSON.stringify({ judged: x.ev.dotsJudged, bosses: w.bosses })); /* since the raid round a DoT counts while on either boss */ t.ok(!has(x, /^dot:|^early:|^coe$/), costs(x)); t.say(costs(x)); },
   adds(o, t) { const x = one(o); t.ok(!x.ev.dotsJudged, 'DoTs judged with two thirds on adds'); t.ok(!has(x, /^dot:|^early:/), costs(x)); t.ok(x.record.totals.boss < 0.6 * x.record.totals.damage, 'damage on the boss'); },
   wipe(o, t) { const x = one(o); t.ok(x.record.kill === false, 'kill'); t.ok(x.ev.notes.some((n) => /wipe/i.test(n)), 'no note about the wipe'); t.ok(Math.abs(x.record.bossPct - 42.1) < 0.01, 'bossPct ' + x.record.bossPct); },
   petsApart(o, t) { t.ok(one(o).record.totals.pet > 0, 'no demon damage'); },

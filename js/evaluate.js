@@ -14,6 +14,14 @@
 const SHORT = 15;             // a shorter fight is not judged (seconds)
 const STOP_IGNORE = 1;        // a cast stopped in the last second does not count
 const ADDS = 0.4;             // more than this share off the boss: DoTs are not judged
+const ADDS_BOSS = 0.1;        // more than this share on adds: "better than x% of the sim's fights" counts the boss alone
+const LATE = 3;               // a first cast this late (seconds) is a point of its own, not a pause
+const AT_PULL = 15;           // a boss first attacked within this many seconds was there at the pull
+const AWAY = 8;               // this long without hitting a boss, casting at other enemies: time on adds, DoTs not judged
+const AMPLIFY = 2.5;          // a Bane cast this soon after Amplify Curse was cast for it
+const CHANNEL_KEYS = ['wrack', 'drainLife', 'drainSoul', 'hellfire', 'rainOfFire'];
+const CHANNEL_MANA = { wrack: 200 };   // mana per cast, from the sim's spell data (others: not known here, so not counted)
+const CHANNEL_SPEEDS = { wrack: ['corruption', 'baneOfAgony', 'siphonLife'] };   // while Wrack channels these tick twice as fast (sim data, patch of 2026-11-10)
 const MAX_ROWS = 6;
 const STILL = 6;              // a demon without an attack for this long stood still (seconds)
 const NO_CASTS = 'This log holds no casts for this fight, so your casting cannot be judged.';
@@ -61,6 +69,8 @@ function merge(list, lo, hi) {
   return out;
 }
 function total(list) { return list.reduce((s, iv) => s + iv[1] - iv[0], 0); }
+// What of a (merged) is also in b (merged).
+function within(a, b) { return without(a, without([[-1e9, 1e9]], b)); }
 // The times your demon did not attack: { known, list: [[from, to]], seconds }, without the time you were dead (dead: merged).
 export function demonAway(record, dead) {
   const T = Math.max(0, num(record.dur)), ph = obj(record.petHits);
@@ -124,7 +134,7 @@ function analyse(record, sim, SPELLS) {
   const mine = obj(record.player).id;
   const boss = t => !!t && (t.boss === true || (t.boss === undefined && !!bosses[t.id]));
   // a log without casts: only what damage and debuff lines say
-  const A = { T, casts, boss, noCasts: record.noCasts === true, forever: isForever(record) };
+  const A = { T, casts, boss, noCasts: record.noCasts === true, forever: isForever(record), dmgList: allDmg };
   const rebuilt = record.debuffsRebuilt === true || arr(record.warnings).some(w => /no debuff lines/i.test(String(w)));
 
   // the log's own names (Classic calls some spells differently; a Forever log comes with the Classic names, so there
@@ -244,8 +254,12 @@ function analyse(record, sim, SPELLS) {
 
   // DoTs and curses on the boss, and DoTs cast again on it while they still had ticks left
   const conflag = casts.filter(c => c.key === 'conflagrate' && c.status !== 'stopped').map(c => c.t);
+  const amps = casts.filter(c => c.key === 'amplifyCurse' && c.status !== 'stopped').map(c => c.t);
   const onBoss = Object.create(null);                                         // key -> intervals
   A.early = Object.create(null);                                              // key -> { n, ticks }
+  A.amplified = [];                                                           // Banes cast again right after Amplify Curse: [t]
+  // a DoT put on again without a cast of yours (a boss that renews debuffs) is nobody's recast; a log without such casts is taken as it is
+  const castAt = (k, t) => !(num(A.castsOf[k]) > 0) || casts.some(c => c.key === k && c.status !== 'stopped' && (isNum(c.end) ? c.end : c.t) >= t - 0.7 && c.t <= t + 0.3);
   const debuffs = A.noCasts && rebuilt ? [] : arr(record.debuffs).filter(d => d && d.key && Array.isArray(d.intervals));
   for (const d of debuffs) {
     const ivs = d.intervals.filter(iv => iv && isNum(iv.start)).map(iv => ({ start: iv.start, end: isNum(iv.end) ? iv.end : T, applied: arr(iv.applied).filter(isNum) }))
@@ -268,7 +282,7 @@ function analyse(record, sim, SPELLS) {
         const prev = puts[puts.length - 1];
         if (prev && t - prev.t < 0.3) return;
         const gap = j === 0 && i > 0 ? iv.start - ivs[i - 1].end : 0;
-        puts.push({ t: from, known, fresh: j === 0 && (i === 0 || gap > 0.15), before: j === 0 && i > 0 ? ivs[i - 1].end : null });
+        puts.push({ t: from, known, fresh: j === 0 && (i === 0 || gap > 0.15), before: j === 0 && i > 0 ? ivs[i - 1].end : null, cast: castAt(d.key, t) });
       });
     });
     const f = A.info(d.key, d.id);
@@ -276,7 +290,8 @@ function analyse(record, sim, SPELLS) {
     const ticked = allDmg.filter(x => x.key === d.key && x.tick && targetId(x.target) === targetId(d.target)).map(x => num(x.t));
     for (let i = 1; i < puts.length; i++) {
       const p = puts[i - 1], q = puts[i];
-      if (q.fresh || !p.known) continue;
+      if (q.fresh || !p.known || !q.cast) continue;
+      if (A.isBane(d.key) && q.t - p.t < f.duration && amps.some(t => t >= q.t - AMPLIFY && t <= q.t + 0.1)) { A.amplified.push(q.t); continue; }
       if (d.key === 'immolate' && q.before !== null && conflag.some(t => Math.abs(t - q.before) < 0.5)) continue;
       const ran = q.t - p.t;
       if (!(ran > 0) || ran >= f.duration) continue;
@@ -301,19 +316,99 @@ function analyse(record, sim, SPELLS) {
   A.up = k => merge(onBoss[k] || [], 0, T);
   A.upKeys = Object.keys(onBoss);
   // a resisted or missed cast is no mistake: judged as if it had landed
-  A.upFair = keys => {
+  A.upFairList = keys => {
     const list = [];
     keys.forEach(k => {
       (onBoss[k] || []).forEach(iv => list.push(iv));
       const len = k === COE ? 10 : Math.min(60, A.info(k).duration || 10);
       (A.failed[k] || []).forEach(t => list.push([t, t + len]));
     });
-    return total(merge(list, 0, T));
+    return merge(list, 0, T);
   };
+  A.upFair = keys => total(A.upFairList(keys));
+
+  // the first cast: one that comes late is a point of its own (waiting for the tank's threat is fine, but it costs)
+  const first = casts.find(c => c.key && !c.offGcd && !(own(SPELLS, c.key) && SPELLS[c.key].offGcd));
+  A.late = !A.noCasts && first && first.t >= LATE && !A.deadIv.some(d => d[0] <= first.t) ? Math.min(T, first.t) : 0;
+
+  // the time DoTs are judged in: from when each boss was there (at the pull, or when you first went for it) to its end or yours,
+  // without the stretches on adds (no hit on a boss for 8 s and more while casting at other enemies) and without a late start
+  const ownHit = d => !(d.pet !== null && d.pet !== undefined && d.pet !== false);
+  const marks = new Map(), names = new Map(), hitsOn = new Map();
+  const mark = (tg, a, b) => {
+    if (!tg || !boss(tg) || !isNum(a)) return;
+    const p = targetId(tg), m = marks.get(p);
+    if (!names.has(p) && typeof tg.name === 'string') names.set(p, tg.name);
+    if (!m) marks.set(p, [a, isNum(b) ? b : a]); else { m[0] = Math.min(m[0], a); m[1] = Math.max(m[1], isNum(b) ? b : a); }
+  };
+  for (const c of casts) if (c.status !== 'stopped' && c.target && c.target.id !== mine) mark(c.target, c.t);
+  for (const x of allDmg) if (ownHit(x) && (num(x.amount) > 0 || x.tick) && isNum(x.t)) { mark(x.target, x.t); if (boss(x.target)) hitsOn.set(targetId(x.target), num(hitsOn.get(targetId(x.target))) + num(x.amount)); }
+  for (const d of debuffs) for (const iv of d.intervals) if (iv && isNum(iv.start)) mark(d.target, iv.start, isNum(iv.end) ? iv.end : T);
+  // the boss you went for last stood to the end (the fight ends with it); one before it, until your last hit on it
+  const lastOf = Math.max(...Array.from(marks.values()).map(m => m[1]), -1);
+  // a boss that comes later gets the time of three casts to put the curse and the DoTs on (the sim needs those at the pull too)
+  let win = marks.size ? merge(Array.from(marks.values()).map(m => [m[0] <= AT_PULL ? 0 : m[0] + 3 * A.gcd, m[1] >= T - 10 || m[1] >= lastOf ? T : m[1]]), 0, T) : [[0, T]];
+  const onBossAt = casts.filter(c => c.status !== 'stopped' && boss(c.target)).map(c => c.t)
+    .concat(allDmg.filter(x => ownHit(x) && boss(x.target) && isNum(x.t)).map(x => x.t)).sort((a, b) => a - b);
+  const away = [];
+  for (const span of win) {
+    const pts = [span[0]].concat(onBossAt.filter(t => t > span[0] && t < span[1]), [span[1]]);
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (b - a >= AWAY && casts.some(c => c.status !== 'stopped' && c.t > a && c.t < b && c.target && c.target.id !== mine && !boss(c.target) && c.key !== 'lifeTap')) away.push([a, b]);
+    }
+  }
+  win = without(win, merge(away, 0, T));
+  if (A.late) win = without(win, [[0, A.late]]);
+  A.win = win;
+  A.winAlive = total(without(win, A.deadIv));
+  A.winFull = A.winAlive >= A.alive - 1;
+  A.awaySec = total(merge(away, 0, T));
+  const why = [];
+  if (Array.from(marks.values()).some(m => m[0] > AT_PULL)) why.push('from when you first attacked each boss');
+  if (A.late) why.push('from your first cast');
+  if (A.awaySec > 0) why.push('without ' + sec(A.awaySec) + ' on other enemies');
+  if (A.dead > 0.5) why.push('while alive');
+  A.winWhy = why.length ? why.join(', ') : 'while the boss was there';
+  const mainAt = Array.from(hitsOn).sort((a, b) => b[1] - a[1])[0];
+  A.mainBoss = mainAt ? names.get(mainAt[0]) || null : null;
+  A.mainPlace = mainAt ? mainAt[0] : null;
+  A.bossesHit = hitsOn.size;
+
+  // Curse of the Elements of another Warlock: yours taken off by theirs, or theirs there first
+  A.coeReplaced = [];
+  const coeDur = num(obj(own(SPELLS, COE)).duration) || 300;
+  const coeOther = record.otherCoe === true || arr(obj(record.bossDebuffs).list).some(x => x && x.other === true && isCoeEntry(x, SPELLS));
+  if (coeOther) for (const d of debuffs) {
+    if (d.key !== COE || !boss(d.target)) continue;
+    const last = num(obj(marks.get(targetId(d.target)))[1], T);
+    for (const iv of d.intervals) {
+      const end = isNum(iv.end) ? iv.end : T;
+      if (isNum(iv.start) && end < T - 1 && end < last - 2 && end - iv.start < coeDur - 3) A.coeReplaced.push(end);
+    }
+  }
 
   // mana at the end: the last the log shows, when that is near the end
   A.endMana = null;
-  A.otherCoe = otherCoe(record, SPELLS);
+  A.otherCoe = otherCoe(record, SPELLS, A, debuffs, boss);
+  // Curse of the Elements per enemy: it only raises the damage on the enemy it is on, so each boss is judged on its own,
+  // in the time it was there (as for the DoTs, without the stretches on adds), weighted by your damage on it
+  // Several bosses at the pull cannot all be cursed at once: a global cooldown each for the others. Another Warlock's curse is
+  // only known on the main boss: when one was cursing in this fight, the other bosses are left out (whose curse it was is not known).
+  A.coeTargets = [];
+  const atPull = Array.from(hitsOn.keys()).filter(p => marks.has(p) && marks.get(p)[0] <= AT_PULL).length;
+  for (const [p, dmg] of hitsOn) {
+    const m = marks.get(p);
+    if (!m || !(dmg > 0)) continue;
+    if (coeOther && p !== A.mainPlace) continue;
+    let live = without([[m[0] <= AT_PULL ? Math.max(0, atPull - 1) * A.gcd : m[0] + 3 * A.gcd, m[1] >= T - 10 || m[1] >= lastOf ? T : m[1]]], A.deadIv);
+    if (A.late) live = without(live, [[0, A.late]]);
+    const on = [];
+    for (const d of debuffs) if (d.key === COE && targetId(d.target) === p) d.intervals.forEach(iv => { if (iv && isNum(iv.start)) on.push([iv.start, isNum(iv.end) ? iv.end : T]); });
+    for (const c of casts) if (c.key === COE && c.missed && c.status !== 'stopped' && targetId(c.target) === p) on.push([num(c.end, c.t), num(c.end, c.t) + 10]);
+    const seconds = total(live);
+    if (seconds >= 1) A.coeTargets.push({ place: p, name: names.get(p) || 'the boss', dmg, seconds, up: total(within(merge(on, 0, T), live)), other: p === A.mainPlace ? num(A.otherCoe) : 0 });
+  }
   let lastMana = null;
   const manas = arr(record.mana).filter(m => m && isNum(m.mana) && !(isNum(m.max) && m.max <= 0));
   // nothing but zeros: the log does not hold your mana
@@ -325,7 +420,8 @@ function analyse(record, sim, SPELLS) {
   A.offBoss = (n > 0 && castTargets.off / n > ADDS) || (A.bossDmg !== null && A.total > 0 && 1 - A.bossDmg / A.total > ADDS);
   A.noBoss = castTargets.boss === 0 && A.bosses === 0 && !A.upKeys.length;
   A.noDebuffs = A.noCasts && !A.upKeys.length;               // nothing to see DoTs by
-  A.dotsJudged = T >= SHORT && A.total > 0 && A.bosses <= 1 && !A.offBoss && !A.noBoss && !A.noDebuffs;
+  // several bosses: judged together (a DoT counts while it is on any of them), in the time they were there
+  A.dotsJudged = T >= SHORT && A.total > 0 && A.winAlive >= SHORT && !A.offBoss && !A.noBoss && !A.noDebuffs;
   return A;
 }
 
@@ -353,7 +449,9 @@ function uptimes(A, sim, scale) {
     const parts = group.map(k => simUp(sim, k)).filter(v => v !== null);
     const theirs = sim && parts.length ? Math.min(T, parts.reduce((s, v) => s + v, 0) * scale) : sim ? 0 : null;
     const failed = group.reduce((s, k) => s + (A.failed[k] || []).length, 0);
-    if (you >= 0.05 * T || (theirs || 0) >= 0.05 * T || failed) out.push({ id, key, name, you, fair: A.upFair(group), sim: theirs, failed, group });
+    // in the time judged (A.win): what you had, and what counts as fair
+    const winYou = total(within(merge([].concat(...group.map(k => A.up(k))), 0, T), A.win)), winFair = total(within(A.upFairList(group), A.win));
+    if (you >= 0.05 * T || (theirs || 0) >= 0.05 * T || failed) out.push({ id, key, name, you, fair: A.upFair(group), winYou, winFair, sim: theirs, failed, group });
   };
   const both = BANES.filter(k => A.up(k).length || (sim && simUp(sim, k)));
   add('bane', 'baneOfAgony', both.length === 1 ? A.name(both[0]) : both.every(k => A.name(k).startsWith('Bane')) ? 'A Bane' : both.map(A.name).join(' / '), BANES);
@@ -364,11 +462,19 @@ function uptimes(A, sim, scale) {
 }
 
 // The part of the fight another Warlock's Curse of the Elements was on the boss (0..1); null when the log does not say.
-function otherCoe(record, SPELLS) {
+// The list is about the main boss and merges everybody's: when you had it there too, theirs is the rest (one curse takes
+// the place of the other, so the two do not overlap).
+function isCoeEntry(d, SPELLS) {
+  const s = obj(own(SPELLS, COE)), ids = arr(s.ids), name = (s.name || NAMES[COE]).toLowerCase();
+  return ids.indexOf(d.id) >= 0 || String(d.name).toLowerCase() === name;
+}
+function otherCoe(record, SPELLS, A, debuffs, boss) {
   const b = obj(record.bossDebuffs);
   if (b.known !== true) return null;
-  const s = obj(own(SPELLS, COE)), ids = arr(s.ids), name = (s.name || NAMES[COE]).toLowerCase();
-  return Math.min(1, arr(b.list).reduce((m, d) => d && !d.mine && (ids.indexOf(d.id) >= 0 || String(d.name).toLowerCase() === name) ? Math.max(m, num(d.share)) : m, 0));
+  const T = A.T, list = [];
+  for (const d of debuffs) if (d.key === COE && boss(d.target) && (A.mainPlace === null || targetId(d.target) === A.mainPlace)) d.intervals.forEach(iv => { if (iv && isNum(iv.start)) list.push([iv.start, isNum(iv.end) ? iv.end : T]); });
+  const mine = T > 0 ? total(merge(list, 0, T)) / T : 0;
+  return Math.min(1, arr(b.list).reduce((m, d) => !d || !isCoeEntry(d, SPELLS) ? m : !d.mine ? Math.max(m, num(d.share)) : d.other === true ? Math.max(m, num(d.share) - mine) : m, 0));
 }
 // What the sim's buffs are: { text } for the notes, or null when the sim does not say.
 function buffNote(record, sim) {
@@ -399,6 +505,73 @@ function coeJudged(A, u, record, sim) {
   return record.otherCoe === false || record.warlocks === 1 || (num(record.size) > 0 && record.size <= 5);
 }
 
+// Channels cut short: per channel spell { key, name, casts, landed, ticksPerCast, simTicksPerCast, full, avgSeconds, shortest:[t],
+// dmgPerCast, simDmgPerCast, lost } (lost = damage, an estimate; null without the sim). Resisted casts are left out of yours.
+// What a short channel costs, without what the pauses already count: the time after its last tick, the mana of the casts
+// started again (a Life Tap each, a global cooldown), and for Wrack the faster DoT ticks of the seconds it did not channel.
+function channelsOf(A, sim, scale) {
+  const out = [], simBy = obj(sim && sim.byKey), simSp = obj(sim && sim.spells);
+  for (const k of CHANNEL_KEYS) {
+    const list = A.casts.filter(c => c.key === k && c.status !== 'stopped' && !c.cut && c.t >= 0);
+    if (list.length < 3) continue;
+    const f = A.info(k), every = f.every || 1, full = f.ticks || Math.round((f.duration || 0) / every);
+    const mine = A.dmgList.filter(d => d.key === k && (d.pet === null || d.pet === undefined || d.pet === false) && isNum(d.t));
+    const ticks = mine.filter(d => d.tick).map(d => d.t), fails = mine.filter(d => !d.tick && num(d.amount) <= 0 && (d.hit === 'miss' || d.hit === 'resist' || d.hit === 'immune')).map(d => d.t);
+    const rows = list.map((c, i) => {
+      const next = list[i + 1] ? list[i + 1].t : Infinity, until = Math.min(next, c.t + (f.duration || 10) + 0.5);
+      const n = ticks.filter(t => t > c.t + 0.05 && t <= until + 0.001).length, missed = c.missed === true || fails.some(t => Math.abs(t - c.t) < 0.6 || Math.abs(t - num(c.end, c.t)) < 0.3);
+      const len = isNum(c.end) && c.end > c.t + 0.05 ? c.end - c.t : n * every;
+      return { t: c.t, n, missed: missed && n === 0, len, partial: isNum(c.end) && c.end > c.t + 0.05 && n < full ? Math.max(0, c.end - (c.t + n * every) - 0.2) : 0 };
+    });
+    const landed = rows.filter(r => !r.missed), got = landed.reduce((s, r) => s + r.n, 0);
+    if (landed.length < 3) continue;
+    const sb = obj(own(simBy, k)), simPer = num(sb.casts) > 0 ? num(sb.ticks) / sb.casts : null;
+    const per = got / landed.length, dmg = mine.reduce((s, d) => s + num(d.amount), 0);
+    const short = landed.filter(r => r.n < full).sort((a, b) => a.n - b.n || a.t - b.t).slice(0, 6).map(r => r.t).sort((a, b) => a - b);
+    let lost = null, parts = null;
+    if (sim && simPer !== null && simPer - per > 0.3) {
+      // the time after the last tick: no tick of its own (the DoTs still tick faster then); valued at your own average tick
+      const tickDmg = got > 0 ? mine.filter(d => d.tick).reduce((s, d) => s + num(d.amount), 0) / got : 0;
+      const partial = landed.reduce((s, r) => s + r.partial, 0) * tickDmg / every;
+      const extra = Math.max(0, landed.length - got / simPer), mana = num(own(CHANNEL_MANA, k));
+      const taps = mana > 0 && num(sim.manaPerTap) > 0 ? extra * mana / sim.manaPerTap * A.gcd * A.rate : 0;
+      // the DoTs that tick faster while it channels: what the missing channel seconds would have added
+      // the seconds the sim channels it in all (for the time you were alive) beyond yours: shorter channels mean less of that time
+      // (less the pauses and stopped casts beyond the sim's: those are counted as time not casting already)
+      const counted = Math.max(0, num(A.idle) - num(A.late) - num(A.simIdle)) + num(A.stopped && A.stopped.s);
+      const missingSec = Math.max(0, num(sb.ticks) * every * scale * (A.T > 0 ? A.alive / A.T : 0) - landed.reduce((s, r) => s + r.len, 0) - counted);
+      const bonus = arr(own(CHANNEL_SPEEDS, k)).reduce((s, d) => { const x = obj(own(simSp, d)); return s + (num(x.tickEvery) > 0 ? num(x.tickDmg) / x.tickEvery : 0) * (A.T > 0 ? total(A.up(d)) / A.T : 0); }, 0);
+      lost = partial + taps + missingSec * bonus;
+      parts = { afterLastTick: partial, mana: taps, fasterDots: missingSec * bonus, seconds: missingSec };
+    }
+    out.push({ key: k, name: A.name(k), casts: list.length, landed: landed.length, ticksPerCast: per, simTicksPerCast: simPer, fullTicks: full, full: landed.filter(r => r.n >= full).length,
+      avgSeconds: landed.reduce((s, r) => s + r.len, 0) / landed.length, shortest: short, dmgPerCast: dmg / landed.length, simDmgPerCast: num(sb.casts) > 0 ? num(sb.dmg) / sb.casts : null, lost, parts });
+  }
+  return out;
+}
+// Curse of the Elements judged per enemy: { seconds: damage-weighted (missing seconds x your damage per second there), text } or
+// null when nothing is missing beyond 1 s and 2% of the fight.
+function coePerEnemy(A, u) {
+  const frac = A.T > 0 ? u.sim / A.T : 0, all = A.coeTargets.reduce((s, x) => s + x.dmg, 0);
+  if (!(all > 0)) return null;
+  const rows = A.coeTargets.map(x => Object.assign({ missing: Math.max(0, frac * x.seconds - x.up - x.other * x.seconds) }, x));
+  const weighted = rows.reduce((s, x) => s + x.missing * x.dmg / all, 0), lost = rows.reduce((s, x) => s + x.missing * x.dmg / x.seconds, 0);
+  if (!(weighted >= 1) || 100 * weighted / A.T < 2) return null;
+  const shown = rows.filter(x => x.missing >= 1).sort((a, b) => b.missing * b.dmg / b.seconds - a.missing * a.dmg / a.seconds).slice(0, 3);
+  const one = x => 'on ' + x.name + ' for ' + share(Math.min(x.up + x.other * x.seconds, x.seconds), x.seconds) + ' of the ' + clock(x.seconds) + (rows.length > 1 ? ' it was there' : A.winFull && !A.dead ? '' : ' judged');
+  const text = (rows.length > 1 ? 'Judged on each boss, weighted by your damage on it: ' : '') + shown.map(one).join(', ').replace(/^o/, rows.length > 1 ? 'o' : 'O') + '; the sim: ' + share(u.sim, A.T);
+  return { seconds: lost, text };
+}
+// The seconds a DoT or curse was down beyond the sim's, in the time judged (another Warlock's curse counts too).
+function missingOf(A, u) {
+  return (A.T > 0 ? u.sim / A.T : 0) * A.winAlive - u.winFair - (u.id === 'coe' ? num(A.otherCoe) * A.winAlive : 0);
+}
+// "On the boss for x% ...": of the fight, or of the time judged and why that is shorter.
+function upText(A, u) {
+  if (A.winFull && A.dead > 0.5) return 'On the boss for ' + share(Math.min(u.winYou, A.winAlive), A.winAlive) + ' of the ' + clock(A.winAlive) + ' you were alive; the sim: ' + share(u.sim, A.T);
+  if (A.winFull) return 'On the boss for ' + share(u.you, A.T) + ' of the fight; the sim: ' + share(u.sim, A.T);
+  return 'On the boss for ' + share(Math.min(u.winYou, A.winAlive), A.winAlive) + ' of the ' + clock(A.winAlive) + ' judged (' + A.winWhy + '); the sim: ' + share(u.sim, A.T);
+}
 // What a DoT's missing seconds were worth: its ticks, less the casting it saves; null when the ticks are not known.
 function dotLoss(A, u, missing) {
   let f = A.info(u.key);
@@ -414,9 +587,10 @@ function findCosts(A, record, sim, scale, ups) {
   const T = A.T, rows = [], part = T > 0 ? A.alive / T : 0;
   const add = (id, title, detail, lost) => { if (isNum(lost) && lost > 0) rows.push({ id, title, detail, dps: lost / T }); };
 
-  // 1. time not casting beyond the sim's
-  if (!A.noCasts && A.idle - A.simIdle > 0.3) {
-    add('idle', 'Time not casting', sec(A.idle) + ' with no cast and no global cooldown running; the sim: ' + sec(A.simIdle), (A.idle - A.simIdle) * A.rate);
+  // 1. a late first cast, and the time not casting after it beyond the sim's
+  if (A.late) add('opener', 'Late first cast', 'First cast at ' + clock(A.late) + '; the sim starts at once. Waiting for the tank\'s threat is fine, but the first seconds are your easiest DoT time', A.late * A.rate);
+  if (!A.noCasts && A.idle - A.late - A.simIdle > 0.3) {
+    add('idle', 'Time not casting', sec(A.idle - A.late) + ' with no cast and no global cooldown running' + (A.late ? ' after your first cast' : '') + '; the sim: ' + sec(A.simIdle), (A.idle - A.late - A.simIdle) * A.rate);
   }
   // 2. dead
   if (A.dead > 0.5) add('dead', 'Dead', 'You were dead for ' + sec(A.dead), A.dead * A.rate);
@@ -428,15 +602,17 @@ function findCosts(A, record, sim, scale, ups) {
     // 4. and 5. DoTs and Curse of the Elements
     for (const u of ups) {
       if (u.fact || u.sim === null) continue;
-      const missing = u.sim * part - u.fair - (u.id === 'coe' ? num(A.otherCoe) * T : 0);   // another Warlock's counts too
-      if (!(missing >= 1) || 100 * missing / T < 2) continue;
-      let said = 'On the boss for ' + share(u.you, T) + ' of the fight; the sim: ' + share(u.sim, T);
+      const missing = missingOf(A, u);
+      if (u.id !== 'coe' && (!(missing >= 1) || 100 * missing / T < 2)) continue;
+      let said = upText(A, u);
       if (u.failed) said += '. ' + count(u.failed, 'One resisted or missed cast is', 'resisted or missed casts are') + ' not held against you';
       if (u.id === 'coe') {
         const s = obj(own(obj(sim.spells), COE));
         const pct = [s.dmgTakenPct, s.pct].find(isNum);
         if (pct > 0 && coeJudged(A, u, record, sim)) {
-          add('coe', u.name + ' down', said + '. Your own damage only; at least this much, as the curse also takes away resistance', missing * (A.total / T) * pct / 100);
+          const c = coePerEnemy(A, u);
+          if (c) add('coe', u.name + ' down', c.text + (u.failed ? '. ' + count(u.failed, 'One resisted or missed cast is', 'resisted or missed casts are') + ' not held against you' : '') + '. Your own damage only; at least this much, as the curse also takes away resistance', c.seconds * pct / 100);
+          else if (!A.coeTargets.length) add('coe', u.name + ' down', said + '. Your own damage only; at least this much, as the curse also takes away resistance', missing * (A.total / T) * pct / 100);
         }
         continue;
       }
@@ -445,8 +621,20 @@ function findCosts(A, record, sim, scale, ups) {
     // 6. cast again too early
     for (const k of Object.keys(A.early)) {
       const e = A.early[k], f = A.info(k);
-      add('early:' + k, A.name(k) + ' cast again too early', count(e.n, 'Once', 'times') + ', cutting off ' + count(e.ticks, '1 tick', 'ticks') + ' that were still to come', e.ticks * f.tickDmg);
+      add('early:' + k, A.name(k) + ' cast again too early', count(e.n, 'Once', 'times') + ', cutting off ' + count(e.ticks, '1 tick that was', 'ticks that were') + ' still to come', e.ticks * f.tickDmg);
     }
+    // a Bane cast again for Amplify Curse: the first cast was the one too many
+    if (A.amplified.length) add('amplify', 'Amplify Curse after the Bane', count(A.amplified.length, 'Once', 'times') + ' you cast a Bane, then Amplify Curse and the Bane again: Amplify Curse first saves a global cooldown and its mana', A.amplified.length * A.gcd * A.rate);
+  }
+  // 6a. channels cut short
+  for (const c of A.channels) {
+    if (!(c.lost > 0) || !(c.simTicksPerCast - c.ticksPerCast > 0.3)) continue;
+    add('channel:' + c.key, c.name + ' cut short', 'Your ' + c.name + 's gave ' + one(c.ticksPerCast) + ' ticks each, the sim\'s ' + one(c.simTicksPerCast) + '; ' + c.full + ' of ' + c.landed + ' ran their full ' + c.fullTicks + ' ticks' +
+      (c.key === 'wrack' ? '. While it channels your DoTs tick twice as fast, and each one started again costs its mana again' : '. Each one started again costs its mana again'), c.lost);
+  }
+  // 6b. two Warlocks on Curse of the Elements: a cast taken off by the other one's, or put over theirs
+  if (A.coeTwice) {
+    add('coeTwice', 'Curse of the Elements cast by two Warlocks', A.coeTwice.text + ': a global cooldown and its mana spent for nothing each time. Agree who keeps it up', Math.max(1, A.coeTwice.n) * A.gcd * A.rate);
   }
   // 7. Life Taps
   if (A.spare >= 1) {
@@ -479,7 +667,7 @@ function findFacts(A, record, sim, scale, ups) {
   if (!A.noDebuffs) for (const u of ups) {
     let warn = false;
     if (sim && !u.fact && u.sim !== null && A.dotsJudged) {
-      const missing = u.sim * part - u.fair - (u.id === 'coe' ? num(A.otherCoe) * T : 0);
+      const missing = missingOf(A, u);
       const lost = u.id === 'coe' ? null : dotLoss(A, u, missing);   // a DoT that hardly pays is no reason for orange
       warn = missing >= 1 && 100 * missing / T >= 5 && (u.id !== 'coe' || coeJudged(A, u, record, sim)) && (lost === null || lost / T >= Math.max(1, 0.002 * A.dps));
     } else if (!sim && A.dotsJudged && !u.fact && u.id !== 'coe') {
@@ -487,8 +675,12 @@ function findFacts(A, record, sim, scale, ups) {
       const n = u.group.reduce((s, k) => s + num(A.castsOf[k]), 0);
       warn = n >= 3 && u.fair < 0.75 * A.alive;
     }
-    add('up:' + u.id, u.name + ' on the boss', share(u.you, T), u.sim !== null ? share(u.sim, T) : null, warn);
+    // judged on a part of the fight: the share of that part
+    const inPart = !A.winFull && A.dotsJudged && !u.fact && isNum(u.winYou);
+    add('up:' + u.id, u.name + ' on the boss' + (inPart ? ' (in the ' + clock(A.winAlive) + ' judged)' : ''), inPart ? share(Math.min(u.winYou, A.winAlive), A.winAlive) : share(u.you, T), u.sim !== null ? share(u.sim, T) : null, warn);
   }
+  for (const c of A.channels) add('channel:' + c.key, c.name + ' ticks per cast', one(c.ticksPerCast) + ' (' + c.full + ' of ' + c.landed + ' to the end)', c.simTicksPerCast !== null ? one(c.simTicksPerCast) : null,
+    sim && c.simTicksPerCast !== null && c.simTicksPerCast - c.ticksPerCast > 0.5 && num(c.lost) / T >= Math.max(1, 0.002 * A.dps));
   const failed = Object.keys(A.failed).reduce((s, k) => s + A.failed[k].length, 0);
   if (failed) add('resisted', 'DoT and curse casts resisted or missed', String(failed), null, false);
   const early = Object.keys(A.early).reduce((s, k) => ({ n: s.n + A.early[k].n, ticks: s.ticks + A.early[k].ticks }), { n: 0, ticks: 0 });
@@ -531,9 +723,31 @@ function findSpells(A, record, sim, scale, SPELLS) {
   for (const x of list) {
     x.share = A.total > 0 ? x.dmg / A.total : 0;
     x.behind = !!(A.total > 0 && x.simDmg !== null && x.dmg < 0.9 * x.simDmg && x.simDmg - x.dmg > 0.01 * A.total);
+    // per cast: damage, and for channels the ticks (resisted casts left out of yours)
+    const ch = arr(A.channels).find(c => c.key === x.key);
+    x.perCast = ch ? ch.dmgPerCast : num(x.casts) > 0 && !isPetKey(x.key, SPELLS) ? x.dmg / x.casts : null;
+    x.simPerCast = ch ? ch.simDmgPerCast : num(x.simCasts) > 0 && x.simDmg !== null ? x.simDmg / x.simCasts : null;
+    x.ticksPerCast = ch ? ch.ticksPerCast : null;
+    x.simTicksPerCast = ch ? ch.simTicksPerCast : null;
   }
   return list.filter(x => x.dmg > 0 || num(x.casts) > 0 || x.simCasts !== null || x.simDmg !== null)
     .sort((a, b) => b.dmg - a.dmg || num(b.simDmg) - num(a.simDmg) || num(b.casts) - num(a.casts) || (a.key < b.key ? -1 : 1));
+}
+
+// Two Warlocks on Curse of the Elements: { n, text } (n = your casts spent for nothing), or null.
+// Yours taken off by another's while you kept attacking that boss; or another's on the main boss before yours.
+function coeTwice(A, record, SPELLS) {
+  if (A.noCasts) return null;
+  if (A.coeReplaced.length) {
+    const at = A.coeReplaced.slice().sort((a, b) => a - b);
+    return { n: at.length, text: 'Another Warlock\'s Curse of the Elements took yours off the boss at ' + at.slice(0, 3).map(clock).join(', ') + (at.length > 3 ? ' and ' + (at.length - 3) + ' more times' : '') };
+  }
+  const b = obj(record.bossDebuffs), e = arr(b.list).find(x => x && x.mine === true && x.other === true && isCoeEntry(x, SPELLS));
+  if (b.known !== true || !e || !(num(A.castsOf[COE]) > 0) || !(A.otherCoe * A.T > 0.2)) return null;
+  const firstMine = A.casts.find(c => c.key === COE && c.status !== 'stopped' && !c.missed && A.boss(c.target));
+  const from = A.T * (1 - num(e.share));             // the curse was on from about then to the end
+  if (!firstMine || !(num(firstMine.end, firstMine.t) - from > 0.2)) return null;
+  return { n: 1, text: 'Another Warlock\'s Curse of the Elements was already on the boss when you cast yours at ' + clock(firstMine.t) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -558,18 +772,31 @@ export function evaluate(record, sim, SPELLS) {
   if (sim && !A.noCasts && T >= SHORT && A.endMana !== null && num(sim.manaPerTap) > 0) {
     A.spare = Math.max(0, Math.min(Math.floor(num(A.castsOf.lifeTap) - num(sim.lifeTaps) * scale), Math.floor(A.endMana / sim.manaPerTap)));
   }
+  A.coeTwice = coeTwice(A, record, SPELLS);
+  A.channels = A.noCasts ? [] : channelsOf(A, sim, scale);
   const ups = uptimes(A, sim, scale);
   const judged = !!sim && T >= SHORT && A.total > 0;
 
   const ev = { dps: A.dps, simDps: sim ? sim.dps : null, pct: sim ? 100 * A.dps / sim.dps : null, better: null, judged,
     dotsJudged: A.dotsJudged, noCasts: A.noCasts, rate: A.rate, costs: [], costNote: '', facts: findFacts(A, record, sim, scale, ups), spells: findSpells(A, record, sim, scale, SPELLS), notes: [] };
-  const sorted = arr(sim && sim.sorted).filter(isNum);
-  if (sorted.length) ev.better = 100 * sorted.filter(x => x < A.dps).length / sorted.length;
+  // your damage on the boss(es) alone next to the sim's one target; with many adds "better than" counts the boss alone
+  const adds = A.bossDmg !== null && A.total > 0 ? Math.max(0, 1 - A.bossDmg / A.total) : null;
+  ev.adds = adds;
+  ev.bossDps = A.bossDmg !== null && T > 0 ? A.bossDmg / T : null;
+  ev.bossPct = sim && ev.bossDps !== null ? 100 * ev.bossDps / sim.dps : null;
+  ev.betterOf = adds !== null && adds > ADDS_BOSS ? 'boss' : 'all';
+  const sorted = arr(sim && sim.sorted).filter(isNum), mark = ev.betterOf === 'boss' ? ev.bossDps : A.dps;
+  if (sorted.length) ev.better = 100 * sorted.filter(x => x < mark).length / sorted.length;
+  ev.pctNote = sim && adds !== null && adds >= 0.05 ? Math.round(ev.pct) + '% of the sim counts your damage on adds too (' + share(A.total - A.bossDmg, A.total) + ' of it); on the boss alone: ' + Math.round(ev.bossPct) + '%.' : '';
+  ev.opener = !A.noCasts ? { late: A.late > 0, first: A.late > 0 ? A.late : null } : null;
+  ev.dotWindow = { seconds: A.winAlive, full: A.winFull, spans: A.win.slice(0, 20).map(iv => [Math.round(iv[0] * 10) / 10, Math.round(iv[1] * 10) / 10]), why: A.winFull ? '' : A.winWhy, bosses: A.bossesHit, main: A.mainBoss };
+  ev.channels = A.channels.map(c => Object.assign({}, c, { shortest: c.shortest.slice(0, 6) }));
+  ev.coe = { other: A.otherCoe, replaced: A.coeReplaced.slice(0, 12), twice: !!A.coeTwice };
 
   const forever = A.forever;
   if (judged) {
     const rows = ev.costs = findCosts(A, record, sim, scale, ups);
-    const unjudged = A.bosses > 1 ? 'DoTs were not judged, because you attacked several bosses.' : A.noBoss ? 'DoTs were not judged, because the log shows none of your casts on the boss.'
+    const unjudged = A.winAlive < SHORT && !A.noBoss && !A.offBoss ? 'DoTs were not judged, because you were on the boss for too short a time.' : A.noBoss ? 'DoTs were not judged, because the log shows none of your casts on the boss.'
       : A.bossDmg !== null && A.bossDmg < 0.95 * A.total ? 'DoTs were not judged, because ' + share(A.total - A.bossDmg, A.total) + ' of your damage was on adds, not on the boss.'
       : 'DoTs were not judged, because much of what you cast was not on the boss.';
     ev.costNote = rows.length ? 'Estimates. They overlap, so do not add them up. What the boss made you do counts too.'
@@ -590,15 +817,17 @@ export function evaluate(record, sim, SPELLS) {
   if (record.kill === false && record.encounterID !== 0) n.push('A wipe: the fight ended early, so compare with care.' + (sim ? ' The sim ends its fight on purpose, yours was cut off.' : ''));
   if (judged && A.dead > 0.5) n.push('You died: the rest is judged on the ' + clock(A.alive) + ' you were alive.');
   if (T >= SHORT && A.total > 0) {
-    if (A.noDebuffs) { /* said above */ } else if (A.bosses > 1) n.push('You attacked ' + A.bosses + ' different bosses: DoTs are not judged.');
+    if (A.noDebuffs) { /* said above */ } else if (A.dotsJudged && A.bosses > 1) n.push('You attacked ' + A.bosses + ' bosses: a DoT counts as up while it was on any of them' + (A.mainBoss ? ' (most of your damage went to ' + A.mainBoss + ')' : '') + '.');
     else if (A.noBoss) n.push('The log shows none of your casts on the boss: DoTs are not judged.');
     else if (A.offBoss) n.push('Much of what you did was not on the boss: DoTs are not judged.');
+    else if (!A.dotsJudged && A.winAlive < SHORT) n.push('You were on the boss for too short a time: DoTs are not judged.');
+    if (A.dotsJudged && !A.winFull) n.push('DoTs are judged on ' + clock(A.winAlive) + ' of the fight (' + A.winWhy + ').');
   }
   if (sim) {
     n.push('The sim fights one target for the same time, without moving.');
     const buffs = buffNote(record, sim);
     if (buffs) n.push(buffs);
-    if (A.bossDmg !== null && A.total > 0 && A.bossDmg < 0.95 * A.total) n.push(share(A.total - A.bossDmg, A.total) + ' of your damage was on other targets than the boss; it raises your number next to the sim.');
+    if (A.bossDmg !== null && A.total > 0 && A.bossDmg < 0.95 * A.total) n.push(share(A.total - A.bossDmg, A.total) + ' of your damage was on other targets than the boss; it raises your number next to the sim (' + Math.round(ev.pct) + '%; on the boss alone ' + Math.round(ev.bossPct) + '%)' + (ev.betterOf === 'boss' ? ', so the sim\'s fights are compared with your damage on the boss alone.' : '.'));
     if (sim.dur < 0.98 * T) n.push('A very long fight: the sim played ' + clock(sim.dur) + ' of it, its numbers are scaled up.');
     const coe = ups.find(u => u.id === 'coe');
     if (A.dotsJudged && coe && coe.sim >= 0.05 * T && coe.you < 0.05 * T && !coeJudged(A, coe, record, sim)) {
@@ -627,7 +856,7 @@ export function evaluateRaid(list, SPELLS) {
     const r = x.record, ev = x.ev || evaluate(r, x.sim || null, SPELLS);
     const top = arr(ev.costs)[0];
     rows.push({ uid: r.uid, name: typeof r.name === 'string' ? r.name : '', kill: r.kill === undefined || r.kill === null ? null : !!r.kill, dur: num(r.dur), time: clock(r.dur), dps: num(ev.dps),
-      simDps: isNum(ev.simDps) ? ev.simDps : null, pct: isNum(ev.pct) ? ev.pct : null, better: isNum(ev.better) ? ev.better : null, judged: !!ev.judged,
+      simDps: isNum(ev.simDps) ? ev.simDps : null, pct: isNum(ev.pct) ? ev.pct : null, bossPct: isNum(ev.bossPct) ? ev.bossPct : null, adds: isNum(ev.adds) ? ev.adds : null, better: isNum(ev.better) ? ev.better : null, judged: !!ev.judged,
       biggest: top ? { id: top.id, title: top.title, dps: top.dps } : null });
     for (const c of arr(ev.costs)) {
       if (!seen.has(c.id)) seen.set(c.id, { id: c.id, title: c.title, count: 0, sum: 0 });

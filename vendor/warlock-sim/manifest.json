@@ -1,9 +1,9 @@
 {
     "source":  "Xn\u0027s Forever Warlock Sim",
-    "commit":  "a2a31bb",
-    "subject":  "v233: Reaction time after and before channels; Wrack DS 944.9",
+    "commit":  "d00e5b2",
+    "subject":  "v262: Health Funnel and Sacrifice +25% (December hotfixes); no DPS changes",
     "uncommittedChanges":  false,
-    "synced":  "2026-11-29 05:45",
+    "synced":  "2026-12-14 01:15",
     "files":  [
                   "data/consumables.js",
                   "data/config.js",

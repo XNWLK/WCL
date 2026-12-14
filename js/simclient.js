@@ -178,36 +178,70 @@ function start({ record, character, signal, onProgress, type, count, extra }) {
 const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const numOr = (v, or) => (typeof v === 'number' && Number.isFinite(v) ? v : or);
 const AREA = new Set(['hellfire', 'rainOfFire']);
-const STAYS = new Set(['corruption', 'baneOfAgony', 'baneOfDoom', 'siphonLife', 'immolate', 'curseOfElements']);
 // the spells the sim can play at a set time (the worker's own list, checked by tools/check-sim.mjs)
-export const SPELL_KEYS = new Set(['curseOfElements', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn', 'soulFire',
+export const SPELL_KEYS = new Set(['curseOfElements', 'curseOfExhaustion', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn', 'soulFire',
   'shadowBolt', 'incinerate', 'searingPain', 'drainLife', 'drainSoul', 'wrack', 'hellfire', 'rainOfFire', 'deathCoil', 'lifeTap']);
-const PET_IDLE = 6;                                         // seconds without anything from the demon that count as standing still
+const PET_IDLE = 6;
+const CHANNEL_EVERY = { wrack: 1, drainLife: 1, drainSoul: 3, drainMana: 1 };
+/** The replay plays one target: below this part of the casts on it, there is no replay. */
+export const MAIN_LEAST = 0.4;                                         // seconds without anything from the demon that count as standing still
 const RACIALS = new Set(['bloodFury', 'berserking', 'eureka']);
 const ITEMS = BUFF_MAP.filter((x) => x.kind === 'consumable' && x.seen === 'use');
 
 /**
- * What the replay needs of a record: { casts: [[start, end, spell key, '' | 'miss' | 'kept']], racial, powerInfusion, amplifyCurse,
- * items: {key: [t]}, used: [{name, t}], petOut, pet, sacrifice, petAway, petIdle, guessed, elsewhere, reason }.
+ * What the replay needs of a record: { casts: [[start, end, spell key, '' | 'miss' | 'kept', a channel's ticks on its beat, its ticks off it]], racial, powerInfusion, amplifyCurse,
+ * items: {key: [t]}, used: [{name, t}], petOut, pet, sacrifice, petAway, petIdle, guessed, elsewhere, awaySec, share, target, youDps, petOnMain, ticks, reason }.
+ * ticks: {key: [average plain tick, how many]} of the DoTs and channels on that enemy (5 ticks and more).
+ * Raids have adds: the replay plays the casts on one enemy (the one most of them went to, a boss first). A cast on another
+ * enemy keeps its time (the player was busy there) but is not played: elsewhere = how many, awaySec = their seconds (cast bar
+ * or global cooldown), share = the part of the aimed casts on the one enemy, target = {id, inst, name, boss}, youDps = the
+ * player's and the demon's damage on it per second of the fight (what the replay is compared with), petOnMain = the part of
+ * the demon's damage that went to it.
  * guessed: whether an Immolate stayed is taken from the order of the casts, not from the debuff's times.
  * petAway: seconds the demon did nothing (pieces of 6 s and more) while the player was alive; petIdle: dead or alive.
  * 'kept': the Immolate stayed on the target after this Conflagrate. reason is not empty when there can be no replay.
  */
 export function replayInput(record) {
   const r = record && typeof record === 'object' ? record : {};
-  const out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: false, pet: null, sacrifice: null, petAway: 0, petIdle: 0, guessed: false, elsewhere: 0, reason: '' };
+  const out = { casts: [], racial: [], powerInfusion: [], amplifyCurse: [], items: {}, used: [], petOut: false, pet: null, sacrifice: null, petAway: 0, petIdle: 0, guessed: false, elsewhere: 0, awaySec: 0, share: 1, target: null, youDps: null, petOnMain: 1, reason: '' };
   const all = arr(r.casts), done = all.filter((c) => c.status === 'done' && !c.cut && typeof c.key === 'string' && Number.isFinite(c.t));
   if (r.noCasts === true || !all.length) { out.reason = 'The log has no casts of yours for this fight.'; return out; }
   if (done.length > 4000) { out.reason = 'Too many casts in the log.'; return out; }
   const place = (t) => (t && typeof t === 'object' ? t.id + ':' + t.inst : null);
 
-  // one target: the enemy most of the casts went to
-  const aimed = done.filter((c) => !c.offGcd && c.key !== 'lifeTap' && SPELL_KEYS.has(c.key)), at = new Map(), enemies = new Set();
-  for (const c of aimed) { const p = place(c.target); if (p) at.set(p, (at.get(p) || 0) + 1); }
-  const main = at.size ? [...at].sort((a, b) => b[1] - a[1])[0][0] : null;
-  for (const d of arr(r.dmg)) if (AREA.has(d.key) && (d.pet === null || d.pet === undefined) && place(d.target)) enemies.add(place(d.target));
-  const other = aimed.filter((c) => (AREA.has(c.key) ? enemies.size > 1 : place(c.target) && place(c.target) !== main)).length;
-  if (other > 0.1 * aimed.length) { out.reason = other + ' of your ' + aimed.length + ' casts were on other enemies: the sim plays one target.'; return out; }
+  // one target: the enemy most of the casts went to (a boss before an add with as many). The player herself and her demons are
+  // no enemies: Life Tap, items and the like on them count as on the target.
+  const me = new Set([numOr(r.player && r.player.id, NaN), ...arr(r.pets).map((p) => numOr(p.id, NaN))]);
+  const hostile = (t) => !!t && typeof t === 'object' && !me.has(t.id);
+  const aimed = done.filter((c) => !c.offGcd && c.key !== 'lifeTap' && SPELL_KEYS.has(c.key) && !AREA.has(c.key) && hostile(c.target)), at = new Map();
+  for (const c of aimed) { const p = place(c.target); if (p) { const o = at.get(p) || { n: 0, boss: c.target.boss === true, target: c.target }; o.n++; at.set(p, o); } }
+  const best = [...at.values()].sort((a, b) => b.n - a.n || (b.boss ? 1 : 0) - (a.boss ? 1 : 0))[0] || null, main = best ? place(best.target) : null;
+  const onTarget = aimed.filter((c) => place(c.target)), mainN = best ? best.n : 0;
+  out.share = onTarget.length ? Math.round((1000 * mainN) / onTarget.length) / 1000 : 1;
+  if (best) out.target = { id: numOr(best.target.id, 0), inst: numOr(best.target.inst, 1), name: typeof best.target.name === 'string' ? best.target.name.slice(0, 80) : '', boss: best.boss };
+  if (onTarget.length && out.share < MAIN_LEAST) {
+    out.reason = 'Only ' + mainN + ' of your ' + onTarget.length + ' casts were on ' + (out.target.name || 'one enemy') + ', the rest on other enemies: the sim plays one target.';
+    return out;
+  }
+  const dur = Math.max(0.001, numOr(r.dur, 0));
+  let mainDmg = 0, petAll = 0, petMain = 0;
+  for (const d of arr(r.dmg)) {
+    const a = numOr(d.amount, 0), pet = d.pet !== null && d.pet !== undefined, here = !main || place(d.target) === main;
+    if (here) mainDmg += a;
+    if (pet) { petAll += a; if (here) petMain += a; }
+  }
+  out.youDps = mainDmg / dur;
+  out.petOnMain = petAll > 0 ? petMain / petAll : 1;
+  // the average plain tick (no crit) of each DoT and channel on that enemy: the replay compares its own with them
+  const plain = new Map();
+  for (const d of arr(r.dmg)) {
+    if (d.pet !== null && d.pet !== undefined) continue;
+    if (d.tick !== true || d.hit !== 'hit' || !(numOr(d.amount, 0) > 0) || !SPELL_KEYS.has(d.key) || (main && place(d.target) !== main)) continue;
+    if (!plain.has(d.key)) plain.set(d.key, []);
+    plain.get(d.key).push(d.amount);
+  }
+  out.ticks = {};
+  for (const [k, l] of plain) if (l.length >= 5) out.ticks[k] = [l.reduce((a, b) => a + b, 0) / l.length, l.length];
 
   // Conflagrate: did the Immolate stay? From the debuff's times; without them from the order of the casts
   const immolates = arr(r.debuffs).filter((d) => d.key === 'immolate' && (!main || place(d.target) === main)).flatMap((d) => arr(d.intervals));
@@ -218,11 +252,28 @@ export function replayInput(record) {
     return !!next && next.key === 'conflagrate';
   };
   out.guessed = !timed && done.some((c) => c.key === 'conflagrate');
+  // a channel's own ticks in the log, [on its beat, off it]: a channel ended just before a tick (a full Wrack often ends at 5.97 s
+  // with 5 ticks) has not got it; a Wrack cut short or cast again ticks once more at that moment (off the beat, a whole tick)
+  const own = arr(r.dmg).filter((d) => (d.pet === null || d.pet === undefined) && d.tick === true && Number.isFinite(d.t));
+  const ticked = new Set(own.map((d) => d.key));                // a log without the ticks of a channel tells nothing about them
+  const ticksOf = (c) => {
+    const every = CHANNEL_EVERY[c.key] || 1;
+    let on = 0, off = 0;
+    for (const d of own) {
+      if (d.key !== c.key || !(d.t > c.t + 0.3 && d.t <= numOr(c.end, c.t) + 0.05) || (c.target && place(d.target) !== place(c.target))) continue;
+      const x = d.t - c.t;
+      if (Math.abs(x - Math.round(x / every) * every) <= 0.08) on++; else off++;
+    }
+    return [on, off];
+  };
+  const gcd = numOr(r.gcd, 1.5);
   for (const c of done) {
     if (c.offGcd || !SPELL_KEYS.has(c.key)) continue;
     const p = place(c.target);
-    if (p && p !== main && STAYS.has(c.key)) { out.elsewhere++; continue; }
-    out.casts.push([c.t, numOr(c.end, c.t), c.key, c.key === 'conflagrate' && kept(c) ? 'kept' : c.missed === true ? 'miss' : '']);
+    if (p && main && p !== main && !AREA.has(c.key) && c.key !== 'lifeTap' && hostile(c.target)) { out.elsewhere++; out.awaySec += Math.max(numOr(c.end, c.t) - c.t, gcd); continue; }   // busy there: its time stays empty here
+    const row = [c.t, numOr(c.end, c.t), c.key, c.key === 'conflagrate' && kept(c) ? 'kept' : c.missed === true ? 'miss' : ''];
+    if (c.channel === true && !AREA.has(c.key) && ticked.has(c.key)) row.push(...ticksOf(c));
+    out.casts.push(row);
   }
 
   // cooldowns, potions, trinkets

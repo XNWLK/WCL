@@ -7,6 +7,8 @@
 //   S.castTime(key) hasted cast time now     S.buff(name) buff/debuff active
 //   S.targetHpPct  target health % (falls linearly [A24])
 window.WL = window.WL || {};
+// Round 311 (speed): WL, Math and Infinity are parameters of this function (its functions are used in this file only).
+(function (WL, Math, Infinity) {
 
 // A DoT should be (re)applied when it is missing or will expire before the new cast lands. Near the end of the fight
 // (the new DoT cannot run its full duration) the engine's end-of-fight check S.dotWorth decides: recast only if the
@@ -14,11 +16,24 @@ window.WL = window.WL || {};
 // (options.dotEndCheck = false, S.dotWorth returns null) the old rule applies: at least `minTicks` ticks must fit.
 function dotWorthOr(S, key, ti, oldRule) { var w = S.dotWorth ? S.dotWorth(key, ti) : null; return w === null ? oldRule : w; }
 function dotNeeded(S, key, minTicks) {
-  var s = WL.SPELLS[key];
   if (!S.has(key)) return false;
   if (S.dotLeft(key) > S.castTime(key)) return false;
-  return dotWorthOr(S, key, 0, S.remaining - S.castTime(key) >= s.tickEvery * (minTicks || 2));
+  var w = S.dotWorth ? S.dotWorth(key, 0) : null;                         // round 311: the old rule is only worked out when it decides
+  return w === null ? S.remaining - S.castTime(key) >= (S.spells || WL.SPELLS)[key].tickEvery * (minTicks || 2) : w;
 }
+// Round 311 (speed): what the checks below read of the whole priority — its fillers (actions, conditional ones too, in order) and
+// the DoTs it keeps up (WL.DOT_ACTIONS). The engine makes it once a run and keeps it in S.prio; without it, or for another build
+// (a pet swap), it is made on the spot.
+WL.prioOf = function (build) {
+  var rot = WL.expandGroups(build), o = { build: build, fillers: [], dots: [] };
+  rot.forEach(function (k) {
+    var A = WL.actionOf(k, build), d = WL.DOT_ACTIONS[k];
+    if (A && (A.filler || A.preFiller)) o.fillers.push(A);
+    if (d) o.dots.push(d);
+  });
+  return o;
+};
+function prioOf(S) { return S.prio && S.prio.build === S.build ? S.prio : WL.prioOf(S.build); }
 
 // The DoTs a priority list keeps up, for "Wrack when the shortest DoT has more than _ s left" (round 106): action → DoT.
 // "bane" counts only as Bane of Agony — Bane of Doom is left out (user): it cannot be refreshed before it explodes.
@@ -26,21 +41,32 @@ WL.DOT_ACTIONS = { corruption: 'corruption', immolate: 'immolate', siphonLife: '
 // Shortest time left on those DoTs. A DoT that is not on the boss right now is not counted (its own action recasts
 // it, or the end-of-fight check decided against it); Infinity when none is running.
 WL.minDotLeft = function (S) {
-  var rot = WL.expandGroups(S.build), min = Infinity;
-  for (var i = 0; i < rot.length; i++) {
-    var d = WL.DOT_ACTIONS[rot[i]]; if (!d) continue;
-    var left = S.dotLeft(d);
+  var dots = prioOf(S).dots, min = Infinity;
+  for (var i = 0; i < dots.length; i++) {
+    var left = S.dotLeft(dots[i]);
     if (left > 0 && left < min) min = left;
   }
   return min;
 };
 
+var MULTI_DOTS = ['curseOfElements', 'corruption', 'siphonLife', 'baneOfAgony', 'immolate'];
+WL.COE_REFRESH_S = 3;   // round 316: Curse of the Elements is recast with this much (or less) left
 WL.CONFLAG_EXPIRE_S = 3;   // "about to expire" for conflagrateExpire: one Immolate tick interval
 WL.ACTIONS = {
-  // Keep Curse of the Elements on the boss. [A34]
+  // Keep Curse of the Elements on the boss. [A34] Round 316 (found while putting it first for the raid): recast with
+  // WL.COE_REFRESH_S (3 s) or less left — before, only once it had fallen off, so it could drop for up to a cast (a 2.5 s
+  // Shadow Bolt started just before it ran out) in fights over 5 minutes.
   curseOfElements: {
-    label: 'Curse of the Elements if missing',
-    pick: function (S) { return S.cfg.options.useCurseOfElements && !S.buff('coe') && S.remaining > 10 ? 'curseOfElements' : null; },
+    label: 'Curse of the Elements if missing (or 3 s or less left)',
+    pick: function (S) { return S.cfg.options.useCurseOfElements && (S.buff('coe') ? S.buffs.coe - S.t : 0) <= WL.COE_REFRESH_S && S.remaining > 10 ? 'curseOfElements' : null; },
+  },
+  // Round 330 (user: "i want all talents to be implemented") [A144]: Curse of Exhaustion (talent) on the boss — missing, or
+  // WL.COE_REFRESH_S (3 s) or less left. One curse of yours per target: never cast over your own Curse of the Elements (so a
+  // priority with both keeps the Curse of the Elements; another Warlock's does not count). No end-of-fight cut-off: the slow
+  // is kept up to the end. It deals no damage (the boss does not move in the sim).
+  curseOfExhaustion: {
+    label: 'Curse of Exhaustion if missing (or 3 s or less left), unless your Curse of the Elements is on the boss',
+    pick: function (S) { return S.has('curseOfExhaustion') && (S.buff('coex') ? S.buffs.coex - S.t : 0) <= WL.COE_REFRESH_S && !(S.ownCoe && S.ownCoe()) ? 'curseOfExhaustion' : null; },
   },
   // Round 219 (user: "make the sim use trinkets that have an on use effect … add the APL for it. make the APL a global
   // 'activate trinket'"): every on-use trinket you wear (not the mana ones) that is ready — off the global cooldown, so the
@@ -52,7 +78,7 @@ WL.ACTIONS = {
   },
   // Nightfall proc: instant Shadow Bolt.
   shadowTrance: {
-    label: 'Shadow Bolt (max rank) if Shadow Trance (Nightfall) is up',
+    label: 'Shadow Bolt (Nightfall rank) if Shadow Trance (Nightfall) is up',   // round 317: was "(max rank)"; the build's Nightfall rank (Spell ranks, default Highest)
     pick: function (S) { return S.buff('shadowTrance') ? 'shadowBolt' : null; },
   },
   // One Bane per target: Bane of Doom when ready and it will explode before the fight ends, else Bane of Agony.
@@ -130,17 +156,18 @@ WL.ACTIONS = {
   multiDot: {
     label: 'Keep Curse of the Elements and DoTs on the extra targets (multi-DoT)',
     pick: function (S) {
-      var order = ['curseOfElements', 'corruption', 'siphonLife', 'baneOfAgony', 'immolate'];
+      var order = MULTI_DOTS;
       for (var ti = 2; ti <= (S.multiTargets || 1); ti++) {
         for (var j = 0; j < order.length; j++) {
           var k = order[j];
           if (k === 'curseOfElements') {
-            if (S.cfg.options.useCurseOfElements && S.xDebLeft(ti, 'coe') <= 0 && S.remaining > 10) { S.nextTarget = ti; return k; }
+            if (S.cfg.options.useCurseOfElements && S.xDebLeft(ti, 'coe') <= WL.COE_REFRESH_S && S.remaining > 10) { S.nextTarget = ti; return k; }   // round 316: 3 s
             continue;
           }
           if (!S.has(k) || (k === 'baneOfAgony' && ti === S.havocTarget)) continue;
           if (S.xDotLeft(ti, k) > S.castTime(k)) continue;
-          if (!dotWorthOr(S, k, ti, S.remaining - S.castTime(k) >= WL.SPELLS[k].tickEvery * 2)) continue;
+          var w = S.dotWorth ? S.dotWorth(k, ti) : null;
+          if (!(w === null ? S.remaining - S.castTime(k) >= (S.spells || WL.SPELLS)[k].tickEvery * 2 : w)) continue;
           S.nextTarget = ti; return k;
         }
       }
@@ -167,7 +194,7 @@ WL.ACTIONS = {
   // missing or runs out before the bolt lands, so a Fire build's Shadow damage (Corruption, Banes, Shadowburn, Siphon Life)
   // gets +20%; the rest of the time the build's own filler (e.g. Incinerate). Put it right above the filler. Needs the talent.
   isbUpkeep: {
-    label: 'Shadow Bolt (max rank) to keep Improved Shadow Bolt up on the boss',
+    label: 'Shadow Bolt to keep Improved Shadow Bolt up on the boss',   // round 317: was "(max rank)"; the build's Shadow Bolt rank
     pick: function (S) {
       if (!S.build.talents.improvedShadowBolt) return null;
       var left = S.buff('isb') ? S.buffs.isb - S.t : 0;
@@ -185,10 +212,10 @@ WL.ACTIONS = {
     label: 'Death Coil as the finisher (when the filler would not land before the boss dies)',
     pick: function (S) {
       if (!S.ready('deathCoil')) return null;
-      var rot = WL.expandGroups(S.build), f = null;
+      var F = prioOf(S).fillers, f = null;
       // what the list would cast as its filler right now: a conditional filler (preFiller, round 106) when it applies, else the filler
-      for (var i = 0; i < rot.length && !f; i++) { var A = WL.actionOf(rot[i], S.build); if (A && (A.filler || A.preFiller)) f = A.pick(S); }
-      var sf = f && WL.SPELLS[f], need = !f ? S.gcd() : sf.kind === 'channel' ? sf.tickEvery : Math.max(S.castTime(f), 0.001);
+      for (var i = 0; i < F.length && !f; i++) f = F[i].pick(S);
+      var sf = f && (S.spells || WL.SPELLS)[f], need = !f ? S.gcd() : sf.kind === 'channel' ? sf.tickEvery : Math.max(S.castTime(f), 0.001);
       var travel = Math.max(0, (S.cfg.fight.travelMs || 0) / 1000);
       return S.remaining < need - 1e-6 && S.remaining > travel + 1e-6 ? 'deathCoil' : null;
     },
@@ -244,6 +271,18 @@ WL.ACTIONS = {
       return S.maxMana - S.mana >= S.tapGain() ? 'lifeTap' : null;
     },
   },
+  // Round 330e (user: "i want all talents to be implemented") [A142]: Health Funnel (a channel that heals your demon for your
+  // health; engine/sim.js startFunnel) when the demon is below _% of its maximum health (build.params.healthFunnel.pct, default 50).
+  // The engine also needs a demon that can be healed and your health for the whole channel (funnelOk).
+  healthFunnel: {
+    label: 'Health Funnel when your demon is below _% health',
+    params: [{ key: 'pct', def: 50, min: 1, max: 100, name: 'demon health %' }],
+    pick: function (S) {
+      if (!S.build.pet || !S.petHpPct) return null;
+      var p = S.build.params && S.build.params.healthFunnel, pct = p && p.pct != null ? p.pct : 50;
+      return S.petHpPct() < pct ? 'healthFunnel' : null;
+    },
+  },
   // Life Tap early (round 104, user): when mana is below X% of your maximum and more than Y s of the fight remain. X and Y
   // are the build's own numbers (build.params.lifeTapBelow = { pct, sec }, typed into the build editor; `params` below
   // lists them with their defaults and limits — the "_" in the label are where they go). The automatic Life Tap (mana
@@ -269,7 +308,8 @@ WL.ACTIONS = {
       var p = S.build.params && S.build.params.lifeTapNeed;
       var pct = p && p.pct != null ? p.pct : 90, sec = p && p.sec != null ? p.sec : 10;
       if (!(S.mana < S.maxMana * pct / 100) || !(S.remaining > sec)) return null;
-      if (S.freeManaLevel && S.mana >= S.freeManaLevel() && S.freeManaLevel() > 0) return null;   // free mana is ready: use it first
+      var fm = S.freeManaLevel ? S.freeManaLevel() : 0;
+      if (fm > 0 && S.mana >= fm) return null;                          // free mana is ready: use it first
       return S.mana < S.manaNeedLeft() ? 'lifeTap' : null;
     },
   },
@@ -338,6 +378,7 @@ WL.ACTIONS = {
 //   { t: 'cd',   spell, op, v }  seconds until the spell's cooldown is ready (0 = ready)
 //   { t: 'fight', what: 'remaining' | 'elapsed' | 'bossHp', op, v }   fight seconds left / gone, boss health %
 //   { t: 'mana', op, v }         your mana in % of the maximum · { t: 'shards', op, v } · { t: 'brand', op, v } charges left
+//   { t: 'petHp', op, v }        your demon's health in % of its maximum (0 without a demon; round 330e)
 //   { t: 'var', name }           a named condition of build.vars
 // Round 172 (the APL view of the built-in actions): the checks those actions make, as conditions of their own —
 //   { t: 'refresh', spell }      the DoT needs a recast: missing, or runs out before the new cast lands, and still worth it
@@ -355,7 +396,7 @@ WL.ACTIONS = {
 WL.RULE_SPELLS = Object.keys(WL.SPELLS).filter(function (k) { return k !== 'drainSoul' && k !== 'baneOfHavoc'; });
 WL.RULE_DOTS = ['corruption', 'immolate', 'siphonLife', 'baneOfAgony', 'baneOfDoom'];
 WL.RULE_AURAS = [['shadowTrance', 'Shadow Trance (Nightfall)'], ['decimation', 'Decimation'], ['isb', 'Improved Shadow Bolt on the boss'],
-  ['coe', 'Curse of the Elements on the boss'], ['brand', 'Demonic Brand on the boss'], ['snfFire', 'Shadow and Flame (Fire)'], ['snfShadow', 'Shadow and Flame (Shadow)'],
+  ['coe', 'Curse of the Elements on the boss'], ['coex', 'Curse of Exhaustion on the boss'], ['brand', 'Demonic Brand on the boss'], ['snfFire', 'Shadow and Flame (Fire)'], ['snfShadow', 'Shadow and Flame (Shadow)'],
   ['bloodFury', 'Blood Fury'], ['berserking', 'Berserking'], ['eureka', 'Eureka!'], ['powerInfusion', 'Power Infusion'], ['spPotion', 'Spellblasting potion']];
 WL.RULE_OPS = ['<', '<=', '>', '>=', '='];
 // Round 172: exact, like the built-in actions (a tolerance made a rule and its action disagree at an exact 60.000 s); '=' keeps one.
@@ -382,6 +423,7 @@ WL.ruleCond = function (n, S, build, depth) {
     case 'mana': return ruleCmp(S.mana, n.op, S.maxMana * val() / 100);   // round 172: the same sum as the Life Tap actions
     case 'shards': return ruleCmp(S.shards, n.op, val());
     case 'brand': return ruleCmp(S.buff('brand') ? S.brandCharges || 0 : 0, n.op, val());
+    case 'petHp': return ruleCmp(S.petHpPct ? S.petHpPct() : 0, n.op, val());   // round 330e: your demon's health % (0 without one) [A142]
     case 'var': { var x = ((b && b.vars) || {})[n.name]; return !!(x && x.cond) && WL.ruleCond(x.cond, S, b, depth + 1); }
     // round 172: the built-in actions' own checks (each exactly as the action makes it)
     case 'known': return !!S.has(n.spell);
@@ -389,7 +431,7 @@ WL.ruleCond = function (n, S, build, depth) {
     case 'pet': return !!(b && b.pet);
     case 'setting': return n.key === 'coe' && !!S.cfg.options.useCurseOfElements;
     case 'refresh': return !!WL.SPELLS[n.spell] && dotNeeded(S, n.spell);
-    case 'paysOff': return !!WL.SPELLS[n.spell] && !!S.has(n.spell) && dotWorthOr(S, n.spell, 0, n.spell === 'baneOfAgony' ? S.remaining >= 12 : S.remaining - S.castTime(n.spell) >= WL.SPELLS[n.spell].tickEvery * 2);
+    case 'paysOff': return !!WL.SPELLS[n.spell] && !!S.has(n.spell) && dotWorthOr(S, n.spell, 0, n.spell === 'baneOfAgony' ? S.remaining >= 12 : S.remaining - S.castTime(n.spell) >= (S.spells || WL.SPELLS)[n.spell].tickEvery * 2);
     case 'manaNeed': return !!S.manaNeedLeft && S.mana < S.manaNeedLeft();
     case 'freeMana': return !!S.freeManaLevel && S.mana >= S.freeManaLevel() && S.freeManaLevel() > 0;
     case 'minDot': return ruleCmp(WL.minDotLeft(S), n.op, val());
@@ -398,6 +440,43 @@ WL.ruleCond = function (n, S, build, depth) {
   }
   return false;
 };
+// Round 311 (speed): the same condition as a function of S, for an action / rule that is asked at every decision (the build given
+// to WL.actionOf; its numbers and variables are read once, when it is first asked). Each node gives what WL.ruleCond gives.
+function ruleNumOf(v, b) {                                                // the number: { n } fixed, or { f: function of S }
+  if (v && typeof v === 'object' && v.var == null && v.cast != null && WL.SPELLS[v.cast]) { var k = v.cast; return { n: 0, f: function (S) { return S.castTime(k); } }; }
+  if (v && typeof v === 'object' && v.var == null && v.cast == null && v.exec) return { n: 0, f: function (S) { return S.cfg.fight.executePct; } };
+  return { n: WL.ruleNum(v, b), f: null };
+}
+function condOf(n, b, depth) {
+  if (!n) return function () { return true; };
+  if (depth > 12) return function () { return false; };
+  var c = Array.isArray(n.c) ? n.c : null, list, i, x, op = n.op, k = n.spell, N = ruleNumOf(n.v, b), v = N.n, f = N.f;
+  switch (n.t) {
+    case 'all': case 'any':
+      if (n.c && !c) break;
+      list = []; if (c) for (i = 0; i < c.length; i++) list.push(condOf(c[i], b, depth + 1));
+      return n.t === 'all' ? function (S) { for (var j = 0; j < list.length; j++) if (!list[j](S)) return false; return true; }
+        : function (S) { for (var j = 0; j < list.length; j++) if (list[j](S)) return true; return false; };
+    case 'not': x = condOf(n.c, b, depth + 1); return function (S) { return !x(S); };
+    case 'var': {
+      var q = ((b && b.vars) || {})[n.name], g = null; if (!(q && q.cond)) return function () { return false; };
+      return function (S) { return (g || (g = condOf(q.cond, b, depth + 1)))(S); };   // made when asked: a variable may name itself
+    }
+    case 'dot': return function (S) { return ruleCmp(Math.max(0, S.dotLeft(k)), op, f ? f(S) : v); };
+    case 'aura': { var a = n.aura; return function (S) { return ruleCmp(S.buff(a) ? S.buffs[a] - S.t : 0, op, f ? f(S) : v); }; }
+    case 'cd': return function (S) { return ruleCmp(Math.max(0, (S.cds[k] || 0) - S.t), op, f ? f(S) : v); };
+    case 'fight':
+      if (n.what === 'elapsed') return function (S) { return ruleCmp(S.t, op, f ? f(S) : v); };
+      if (n.what === 'bossHp') return function (S) { return ruleCmp(S.targetHpPct, op, f ? f(S) : v); };
+      return function (S) { return ruleCmp(S.remaining, op, f ? f(S) : v); };
+    case 'mana': return function (S) { return ruleCmp(S.mana, op, S.maxMana * (f ? f(S) : v) / 100); };
+    case 'fsr': return function (S) { return ruleCmp(S.spendAt != null ? 0 : S.t - S.lastSpend, op, f ? f(S) : v); };
+    case 'minDot': return function (S) { return ruleCmp(WL.minDotLeft(S), op, f ? f(S) : v); };
+    case 'refresh': if (!WL.SPELLS[k]) return function () { return false; }; return function (S) { return dotNeeded(S, k); };
+  }
+  return function (S) { return WL.ruleCond(n, S, b, depth); };
+}
+function lazyCond(w, build) { var f = null; return function (S) { return (f || (f = condOf(w, build, 0)))(S); }; }
 // The action object of a priority key for this build (built-in, or one of the build's rules); null when unknown.
 WL.actionOf = function (key, build) {
   // Round 166 (user: advanced conditions per priority action): build.actWhen = { actionKey: condition } — the built-in action
@@ -408,14 +487,16 @@ WL.actionOf = function (key, build) {
     var o = Object.create(base); o.when = w; o.baseLabel = base.label; o.label = base.label + ' — only when ' + WL.condText(w, build);
     o.deep = WL.condDeep(w, build);                                   // round 172: see WL.condDeep
     if (base.filler) { o.filler = false; o.preFiller = true; }        // a filler with a condition can pass: the next filler below it is cast then
-    o.pick = function (S) { return WL.ruleCond(w, S, build) ? base.pick(S) : null; };
+    var wf = lazyCond(w, build);                                        // round 311: WL.ruleCond(w, S, build)
+    o.pick = function (S) { return wf(S) ? base.pick(S) : null; };
     return o;
   }
   var m = /^rule:(\d+)$/.exec(key || ''), r = m && build && build.rules && build.rules[+m[1]];
   if (!r || WL.RULE_SPELLS.indexOf(r.spell) < 0) return null;
+  var rf = lazyCond(r.when, build);
   return { rule: r, label: WL.ruleText(r, build), filler: !r.when, deep: WL.condDeep(r.when, build), pick: function (S) {
     if (!S.has(r.spell) || !S.ready(r.spell)) return null;
-    return WL.ruleCond(r.when, S, build) ? r.spell : null;
+    return rf(S) ? r.spell : null;
   } };
 };
 // Round 172: does a condition run the end-of-fight DoT check or a whole built-in check (refresh, paysOff, check)? The sim
@@ -445,6 +526,7 @@ WL.condText = function (n, build) {
     case 'mana': return 'mana % ' + n.op + ' ' + v();
     case 'shards': return 'Soul Shards ' + n.op + ' ' + v();
     case 'brand': return 'Demonic Brand charges ' + n.op + ' ' + v();
+    case 'petHp': return 'demon health % ' + n.op + ' ' + v();
     case 'var': return n.name;
     case 'known': return 'you know ' + sn(n.spell);
     case 'talent': return ((WL.TALENT_BY_KEY[n.talent] || {}).name || n.talent) + ' points ' + n.op + ' ' + v();
@@ -486,7 +568,7 @@ WL.condErrors = function (n, build, where, depth) {
     case 'aura': if (!WL.RULE_AURAS.some(function (x) { return x[0] === n.aura; })) out.push(where + ': unknown buff "' + n.aura + '"'); num(); break;
     case 'cd': if (!WL.SPELLS[n.spell]) out.push(where + ': unknown spell "' + n.spell + '"'); num(); break;
     case 'fight': if (['remaining', 'elapsed', 'bossHp'].indexOf(n.what) < 0) out.push(where + ': unknown fight value'); num(); break;
-    case 'mana': case 'shards': case 'brand': num(); break;
+    case 'mana': case 'shards': case 'brand': case 'petHp': num(); break;
     case 'var': { var x = (b.vars || {})[n.name]; if (!x || !x.cond) out.push(where + ': no condition named "' + n.name + '"'); break; }
     case 'known': if (!WL.SPELLS[n.spell]) out.push(where + ': unknown spell "' + n.spell + '"'); break;
     case 'refresh': case 'paysOff': if (WL.RULE_DOTS.indexOf(n.spell) < 0) out.push(where + ': "' + n.spell + '" is not a DoT'); break;
@@ -504,7 +586,8 @@ WL.condErrors = function (n, build, where, depth) {
 // compares them decision by decision in real fights). { param: key } = a number of the build (build.params, e.g. Life Tap's
 // mana %). An action that picks its own target or swaps the pet has no single-spell form: { special: true }.
 WL.APL_CHECKS = { deathCoilFinisher: 'the filler would not land before the boss dies', searingPainDecimation: 'the next Soul Fire needs Decimation',
-  lifeTapPet: 'the pet is nearly out of mana and a whole Life Tap fits' };
+  lifeTapPet: 'the pet is nearly out of mana and a whole Life Tap fits',
+  curseOfExhaustion: 'Curse of Exhaustion is missing or has 3 s or less left, and your Curse of the Elements is not on the boss' };   // round 330 [A144]
 WL.APL_SETTINGS = { coe: '"Keep Curse of the Elements up" is on' };
 function aplAll() { var c = Array.prototype.slice.call(arguments); return c.length === 1 ? c[0] : { t: 'all', c: c }; }
 function aplTal(k) { return { t: 'talent', talent: k, op: '>=', v: 1 }; }
@@ -514,7 +597,8 @@ function aplFight(w, op, v) { return { t: 'fight', what: w, op: op, v: v }; }
 var APL_NO_BANE = [aplDot('baneOfDoom', '<=', 0), aplDot('baneOfAgony', '<=', 0)];
 var APL_AGONY = { spell: 'baneOfAgony', when: aplAll(APL_NO_BANE[0], APL_NO_BANE[1], { t: 'paysOff', spell: 'baneOfAgony' }) };
 WL.APL_TEMPLATES = {
-  curseOfElements: [{ spell: 'curseOfElements', when: aplAll({ t: 'setting', key: 'coe' }, aplAura('coe', '<=', 0), aplFight('remaining', '>', 10)) }],
+  curseOfElements: [{ spell: 'curseOfElements', when: aplAll({ t: 'setting', key: 'coe' }, aplAura('coe', '<=', 3), aplFight('remaining', '>', 10)) }],   // round 316: 3 s left (WL.COE_REFRESH_S)
+  curseOfExhaustion: [{ spell: 'curseOfExhaustion', when: { t: 'check', act: 'curseOfExhaustion' } }],   // round 330 [A144]
   shadowTrance: [{ spell: 'shadowBolt', when: aplAura('shadowTrance', '>', 0) }],
   bane: [{ spell: 'baneOfDoom', when: aplAll(APL_NO_BANE[0], APL_NO_BANE[1], aplFight('remaining', '>=', 60)) }, APL_AGONY],
   baneOfAgony: [APL_AGONY],
@@ -540,6 +624,7 @@ WL.APL_TEMPLATES = {
   searingPainDecimation: [{ spell: 'searingPain', when: { t: 'check', act: 'searingPainDecimation' } }],
   soulFire: [{ spell: 'soulFire', when: aplAura('decimation', '>', 0) }],
   lifeTapPet: [{ spell: 'lifeTap', when: { t: 'check', act: 'lifeTapPet' } }],
+  healthFunnel: [{ spell: 'healthFunnel', when: aplAll({ t: 'pet' }, { t: 'petHp', op: '<', v: { param: 'pct' } }) }],   // round 330e [A142]
   lifeTapBelow: [{ spell: 'lifeTap', when: aplAll({ t: 'mana', op: '<', v: { param: 'pct' } }, aplFight('remaining', '>', { param: 'sec' })) }],
   lifeTapNeed: [{ spell: 'lifeTap', when: aplAll({ t: 'mana', op: '<', v: { param: 'pct' } }, aplFight('remaining', '>', { param: 'sec' }), { t: 'not', c: { t: 'freeMana' } }, { t: 'manaNeed' }) }],
   // round 282: with "less than _ s left" above 0 the line gets "or the brand has less than _ s left"; at 0 it stays as it was
@@ -679,10 +764,13 @@ WL.effectiveRotation = function (build, cfg) {
 // can do that — an instant or a channel would start the fight. In the order of WL.SPELLS.
 WL.PRECAST_SPELLS = Object.keys(WL.SPELLS).filter(function (k) { var s = WL.SPELLS[k]; return s.cast > 0 && s.kind !== 'channel' && s.kind !== 'utility'; });
 // The spell this build precasts under these settings, or null: nothing chosen (fight.precast ''), the build cannot cast
-// it (talent spell without the talent), or its talents make it an instant (Corruption with Improved Corruption 5/5).
+// it (talent spell without the talent), or its talents make it an instant (Corruption with Improved Corruption 5/5), or (round
+// 331) it does not reach the boss at your distance (fight.distance) [A146].
 // `table` = the build's spell table (WL.buildSpellTable).
 WL.precastOf = function (build, cfg, table) {
   var k = cfg && cfg.fight && cfg.fight.precast;
   if (!k || WL.PRECAST_SPELLS.indexOf(k) < 0 || !table || !table[k] || !(table[k].cast > 0)) return null;
+  if (WL.inReach && !WL.inReach(cfg, table[k].reach != null ? table[k].reach : WL.reachOf(table[k].range, table[k].radius))) return null;   // round 331
   return k;
 };
+})(window.WL, Math, Infinity);

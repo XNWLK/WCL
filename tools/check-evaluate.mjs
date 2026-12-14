@@ -194,7 +194,7 @@ step('casts before the pull count', () => {
   const h = new Fight(100).bar('corruption', 1.5, { t: -4, target: ADD }); h.at = 0; assert(fact(ev(h.fill(100).done(), s), 'up:corruption').you === '0%', 'on the trash before it');
   const t = new Fight(100).now('lifeTap', { t: -3, target: null }); t.at = 0; assert(!fact(ev(t.fill(100).done(), simOf()), 'taps'), 'a Life Tap before the pull');
   const b = new Fight(100).bar('shadowBolt', 2.5, { t: -2 }); b.at = 0.5; assert(fact(ev(b.fill(100).done(), simOf()), 'idle').you.startsWith('2.0 s'), 'busy starts with the pull: ' + fact(ev(b.done(), simOf()), 'idle').you);
-  const e = new Fight(100).bar('corruption', 1.5, { t: -2 }).dot('corruption', [[0, 23, [5]]]); e.at = 0; assert(fact(ev(e.fill(100).done(), s), 'early').you === '1 (5 ticks lost)', 'from the cast before the pull: 5.5 s');
+  const e = new Fight(100).bar('corruption', 1.5, { t: -2 }).now('corruption', { t: 5 }).dot('corruption', [[0, 23, [5]]]); e.at = 0; assert(fact(ev(e.fill(100).done(), s), 'early').you === '1 (5 ticks lost)', 'from the cast before the pull: 5.5 s');
 });
 step('dead', () => {
   const f = new Fight(100).fill(50); f.r.deaths.push({ t: 50, until: 100 }); const r = ev(f.dot('corruption', [[0, 50]]).done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 100 } }));
@@ -202,11 +202,14 @@ step('dead', () => {
   const g = new Fight(100).fill(50); g.r.deaths.push({ t: 50, until: null }); g.at = 60; const q = ev(g.fill(100).done(), simOf({ dps: 3000, busy: 100 })); assert(near(cost(q, 'dead').dps, 10 * q.rate / 100, 0.06), 'a cast ends it: ' + fact(q, 'dead').you);
   const h = new Fight(30); h.r.deaths.push({ t: 0, until: null }); const z = ev(h.done(), simOf()); assert(!z.judged && z.costs.length === 0);
 });
-step('two bosses, adds, casts on adds: DoTs are not judged, the rest is', () => {
+step('two bosses, adds, casts on adds: several bosses judged together, much on adds not at all', () => {
   const s = simOf({ dps: 3000, busy: 100, uptime: UP }), B2 = { id: 51, inst: 1, name: 'Second', boss: true };
+  // a council: a DoT counts while it is on any of the bosses, the second one from when you went for it
   const a = ev(new Fight(100, { bosses: [{ id: 50 }, { id: 51 }] }).fill(40).fill(60, { target: B2 }).dot('corruption', [[0, 18, [0, 5]]]).done(), s);
-  assert(!a.dotsJudged && !a.costs.some(c => /^(dot|early|coe)/.test(c.id)) && cost(a, 'idle') && noted(a, '2 different bosses') && !fact(a, 'up:corruption').warn && fact(a, 'early'), a.costs);
-  const t = ev(new Fight(100, { bosses: [{ id: 50 }] }).fill(40).fill(60, { target: Object.assign({}, BOSS, { inst: 2 }) }).done(), s); assert(!t.dotsJudged, 'two of the same');
+  assert(a.dotsJudged && cost(a, 'dot:corruption') && cost(a, 'early:corruption') && cost(a, 'idle') && noted(a, 'You attacked 2 bosses: a DoT counts as up while it was on any of them') && a.dotWindow.bosses === 2 && a.dotWindow.main === 'Ragnaros', a.costs);
+  const both = ev(new Fight(100, { bosses: [{ id: 50 }, { id: 51 }] }).fill(50).fill(100, { target: B2 }).dot('corruption', [[0, 50]]).dot('corruption', [[50, 100]], B2).done(), s);
+  assert(both.dotsJudged && !cost(both, 'dot:corruption') && fact(both, 'up:corruption').you === '100%', 'on one boss, then on the other: always up');
+  const t = ev(new Fight(100, { bosses: [{ id: 50 }] }).fill(40).fill(60, { target: Object.assign({}, BOSS, { inst: 2 }) }).done(), s); assert(t.dotsJudged, 'two of the same');
   const u = ev(new Fight(100, { bosses: [{ id: 50 }, { id: 51 }] }).fill(60).done(), s); assert(u.dotsJudged && cost(u, 'dot:corruption'), 'the second boss never touched');
   const b = ev(new Fight(100).fill(50).fill(100, { target: ADD }).done(), s); assert(!b.dotsJudged && noted(b, 'not on the boss') && noted(b, 'other targets') && fact(b, 'bossDps').you === '200.0' && fact(b, 'boss').you.includes('50%'), b.notes);
   const c = ev(new Fight(100).fill(80).fill(100, { target: ADD }).done(), s); assert(c.dotsJudged && cost(c, 'dot:corruption') && noted(c, '20% of your damage'), c.notes);
@@ -252,7 +255,7 @@ step('wipe, long fight, warnings', () => {
   assert(!noted(ev(new Fight(100, { warnings: ['only a note'], skipped: 0 }).fill(100).done(), simOf({})), 'could not be read'));
 });
 step('no sim: the facts, no costs', () => {
-  const f = new Fight(100).fill(50).bar('shadowBolt', 2, { stopped: true }).dot('corruption', [[0, 28, [0, 10]]]).dot('immolate', [[0, 15]]).now('corruption', { t: 1 }).now('corruption', { t: 3 }).now('corruption', { t: 5 }); f.r.deaths.push({ t: 90, until: 100 });
+  const f = new Fight(100).fill(50).bar('shadowBolt', 2, { stopped: true }).dot('corruption', [[0, 28, [0, 10]]]).dot('immolate', [[0, 15]]).now('corruption', { t: 1 }).now('corruption', { t: 3 }).now('corruption', { t: 5 }).now('corruption', { t: 10 }); f.r.deaths.push({ t: 90, until: 100 });
   const r = ev(f.done(), null);
   assert(r.simDps === null && r.pct === null && r.better === null && !r.judged && !r.costs.length && r.facts.every(x => x.sim === null) && r.spells.every(x => x.simDmg === null && x.simCasts === null && !x.behind));
   assert(fact(r, 'idle').warn && fact(r, 'dead') && fact(r, 'early').you === '1 (3 ticks lost)' && fact(r, 'up:corruption').warn && r.costNote.includes('no sim of this fight'), r.facts); assert(!/sim/i.test(ev(Object.assign(f.done(), { kill: false }), null).notes.join(' ')), 'no sim: the notes name none');
@@ -278,7 +281,7 @@ step('DoTs not judged: said, and nothing is called luck', () => {
   const s = simOf({ dps: 400, busy: 100, uptime: UP }), a = ev(new Fight(100).fill(40).fill(100, { target: ADD }).done(), s);
   assert(!a.costs.length && a.costNote === 'DoTs were not judged, because 60% of your damage was on adds, not on the boss. So this is only part of the picture.', a.costNote);
   const b = ev(new Fight(100).fill(30).fill(80, { target: ADD }).done(), s); assert(b.costs.length && b.costNote.startsWith('Estimates.') && b.costNote.includes('DoTs were not judged'), b.costNote);
-  const c = ev(new Fight(100).fill(50).fill(100, { target: Object.assign({}, BOSS, { inst: 2 }) }).done(), s); assert(c.costNote.startsWith('DoTs were not judged, because you attacked several') && !c.costNote.includes('luck'));
+  const c = ev(new Fight(100).fill(50).fill(100, { target: Object.assign({}, BOSS, { inst: 2 }) }).done(), s); assert(c.dotsJudged && cost(c, 'dot:corruption') && !c.costNote.includes('luck'), 'two of the same boss: judged together');
 });
 step('a log without casts: only damage and debuffs are judged', () => {
   const mk = (o, dots) => { const f = new Fight(100, Object.assign({ noCasts: true }, o)); for (let t = 2.5; t <= 100; t += 2.5) f.hit('shadowBolt', t, 1000); f.r.mana.push({ t: 99, mana: 5000, max: 9000 }); if (dots) f.dot('corruption', dots); return f; };
@@ -304,6 +307,90 @@ step('whose Curse of the Elements: the boss\'s debuffs in the log', () => {
   const e = run([coe(0.9)], { bossDebuffs: { known: false, list: [] } }); assert(!cost(e, 'coe') && noted(e, 'fine if another Warlock'), 'not known: as before');
   if (SPELLS.curseOfElements.ids) assert(!cost(run([{ id: SPELLS.curseOfElements.ids[0], name: 'Fluch', share: 1, mine: false }]), 'coe'), 'by its id');
   run([null, {}, { share: NaN, name: 'Curse of the Elements' }]); run(null);
+});
+step('Curse of the Elements of two Warlocks: no downtime, a tip to agree', () => {
+  // as on a real raid: yours at 0.3 s, taken off by another Warlock's at 0.9 s, the list merges both (share 0.998)
+  const s = simOf({ dps: 3000, busy: 100, uptime: { curseOfElements: 99.8 } }), both = { id: 1, name: 'Curse of the Elements', share: 0.998, mine: true, other: true };
+  const mk = (ivs, castAt, o) => { const f = new Fight(100, Object.assign({ bossDebuffs: { known: true, list: [both] }, otherCoe: true, warlocks: 2 }, o)).now('curseOfElements', { t: castAt }); f.at = castAt + 1.5; return f.fill(100).dot('curseOfElements', ivs).done(); };
+  const lost = ev(mk([[0.3, 0.9]], 0.3), s), tip = cost(lost, 'coeTwice');
+  assert(!cost(lost, 'coe') && tip && tip.detail.includes('took yours off the boss at 0:01') && tip.detail.includes('Agree who keeps it up') && near(tip.dps, 1.5 * lost.rate / 100, 0.06) && noted(lost, 'not your job') && !fact(lost, 'up:coe').warn, lost.costs);
+  assert(lost.coe.replaced.length === 1 && lost.coe.twice && lost.coe.other > 0.9, lost.coe);
+  const over = ev(mk([[0.9, 100]], 0.9, { otherCoe: false }), s), t2 = cost(over, 'coeTwice');
+  assert(!cost(over, 'coe') && t2 && t2.detail.includes('already on the boss when you cast yours at 0:01'), over.costs);
+  // only yours, the whole fight: nothing; another's alone: nothing of yours to say
+  const alone = ev(mk([[0.3, 100]], 0.3, { bossDebuffs: { known: true, list: [Object.assign({}, both, { other: false })] }, otherCoe: false }), s); assert(!cost(alone, 'coeTwice') && !cost(alone, 'coe'), alone.costs);
+  const theirs = ev(new Fight(100, { bossDebuffs: { known: true, list: [Object.assign({}, both, { mine: false })] }, otherCoe: true }).fill(100).done(), s); assert(!cost(theirs, 'coeTwice') && !cost(theirs, 'coe'));
+  // yours ran out at its end (300 s), or the boss died: not taken off by anyone
+  const run = new Fight(400, { bossDebuffs: { known: true, list: [both] }, otherCoe: true }).fill(400).dot('curseOfElements', [[0.5, 300.5]]); assert(!ev(run.done(), simOf({ dur: 400, busy: 400, uptime: { curseOfElements: 399 } })).coe.replaced.length, 'ran out');
+});
+step('a boss that comes later, time on adds: DoTs judged while you were on the boss', () => {
+  const s = simOf({ dps: 3000, busy: 100, uptime: { corruption: 95, curseOfElements: 99 } });
+  // adds first, the boss from 0:40 on: the curse and the DoTs from then on (as Sylvestris Dusksong and her Stormwraith)
+  const late = new Fight(100).fill(30, { target: ADD }).now('curseOfElements').now('corruption'); late.fill(100); late.dot('curseOfElements', [[30, 100]]).dot('corruption', [[31.5, 100, [31.5, 49.5, 67.5, 85.5]]]);
+  [49.5, 67.5, 85.5].forEach(t => late.now('corruption', { t }));
+  const a = ev(late.done(), s); assert(a.dotsJudged && !cost(a, 'coe') && !cost(a, 'dot:corruption') && !a.dotWindow.full && near(a.dotWindow.seconds, 65.5, 0.5) && noted(a, 'from when you first attacked each boss') && fact(a, 'up:coe').you === '100%', [a.costs, a.notes, a.dotWindow]);
+  // on the boss, 20 s on an add the raid needed dead, back on the boss: the DoT that ran out meanwhile is not held against you
+  const mid = new Fight(100).fill(30).fill(50, { target: ADD }).fill(100).dot('corruption', [[0, 30], [50, 100]]);
+  const b = ev(mid.done(), s); assert(b.dotsJudged && !cost(b, 'dot:corruption') && near(b.dotWindow.seconds, 80, 2.6) && noted(b, 'on other enemies'), [b.costs, b.dotWindow]);
+  // the same 20 s idle (no casts on adds): held against you
+  const idle = new Fight(100).fill(30).wait(20).fill(100).dot('corruption', [[0, 30], [50, 100]]);
+  assert(cost(ev(idle.done(), s), 'dot:corruption') && ev(idle.done(), s).dotWindow.full, 'standing about is no time on adds');
+  // dead early: the share is of the time alive, not of the fight
+  const d = new Fight(100).fill(40).dot('corruption', [[0, 20]]); d.r.deaths.push({ t: 40, until: 100 });
+  const x = cost(ev(d.done(), s), 'dot:corruption'); assert(x && x.detail.startsWith('On the boss for 50% of the 0:40 you were alive'), x);
+  const one = new Fight(100).fill(100).dot('corruption', [[0, 100, [0, 17]]]).now('corruption', { t: 0 }).now('corruption', { t: 17 }); assert(cost(ev(one.done(), s), 'early:corruption').detail.includes('cutting off 1 tick that was still to come'), 'one tick');
+});
+step('Curse of the Elements on several bosses: each judged on its own, by your damage on it', () => {
+  const s = simOf({ dps: 3000, busy: 100, uptime: { curseOfElements: 100 } }), B2 = { id: 51, inst: 1, name: 'Second', boss: true }, o = { bosses: [{ id: 50 }, { id: 51 }], otherCoe: false, warlocks: 1 };
+  // the curse on the first boss only, your damage half on each: the second boss's half counts
+  const half = new Fight(100, o).fill(100).dot('curseOfElements', [[0, 100]]); half.r.casts.filter((c, i) => i % 2).forEach(c => { c.target = B2; }); half.r.dmg.filter((d, i) => i % 2).forEach(d => { d.target = B2; });
+  const h = ev(half.done(), s), c = cost(h, 'coe');
+  assert(c && c.detail.startsWith('Judged on each boss, weighted by your damage on it: on Second for 0%') && near(c.dps, 20, 0.5), h.costs);
+  // the same, all your damage on the cursed boss: nothing (the other one got none of it)
+  const all = new Fight(100, o).fill(100).dot('curseOfElements', [[0, 100]]).hit('shadowBolt', 50, 1, { target: B2 }); assert(!cost(ev(all.done(), s), 'coe'), 'a curse only counts where your damage goes');
+  // two bosses at the pull: the second one may be cursed a global cooldown later
+  const both = new Fight(100, o).fill(100).dot('curseOfElements', [[0, 100]]).dot('curseOfElements', [[1.5, 100]], B2); both.r.dmg.filter((d, i) => i % 2).forEach(d => { d.target = B2; }); assert(!cost(ev(both.done(), s), 'coe'), 'one after the other at the pull');
+});
+step('channels cut short: ticks per cast next to the sim, resisted casts not yours', () => {
+  const mk = (len, n, k) => { const f = new Fight(120); for (let i = 0; i < k; i++) { const t = f.at; f.bar('wrack', len, { channel: true }); for (let j = 1; j <= n; j++) f.hit('wrack', t + j, 300, { tick: true }); } return f; };
+  const s = o => simOf(Object.assign({ dps: 2000, dur: 120, busy: 120, manaPerTap: 600, uptime: { corruption: 110 }, byKey: { wrack: { casts: 20, dmg: 36000, ticks: 120 } },
+    spells: Object.assign({}, simOf().spells, { wrack: { tickDmg: 300, ticks: 6, tickEvery: 1, duration: 6, cast: 0 } }) }, o));
+  // 40 Wracks of 3 s, 2 ticks each (0.8 s after the last tick), Corruption up all the time; the sim: 6 ticks per Wrack
+  const f = mk(2.8, 2, 40); f.dot('corruption', [[0, 120]]); f.r.casts.push({ t: 119, end: 119, key: 'wrack', status: 'done', target: BOSS, missed: true, channel: true });
+  const r = ev(f.done(), s()), c = cost(r, 'channel:wrack'), x = r.channels[0];
+  assert(c && c.detail.startsWith('Your Wracks gave 2.0 ticks each, the sim\'s 6.0; 0 of 40 ran their full 6 ticks') && x.landed === 40 && x.casts === 41 && near(x.ticksPerCast, 2) && fact(r, 'channel:wrack').warn && fact(r, 'channel:wrack').you === '2.0 (0 of 40 to the end)', [r.costs, x]);
+  // the parts: 0.6 s after the last tick at 300 a second, the mana of the Wracks started again, the faster Corruption
+  assert(near(x.parts.afterLastTick, 40 * 0.6 * 300, 1) && x.parts.mana > 0 && x.parts.fasterDots > 0 && near(c.dps, x.lost / 120, 0.06), x.parts);
+  const sp = r.spells.find(y => y.key === 'wrack'); assert(near(sp.ticksPerCast, 2) && near(sp.simTicksPerCast, 6) && near(sp.perCast, 600) && near(sp.simPerCast, 1800), sp);
+  // the sim's own length: nothing
+  const g = mk(6, 6, 20).done(), q = ev(g, s()); assert(!cost(q, 'channel:wrack') && !fact(q, 'channel:wrack').warn && q.channels[0].full === 20, q.costs);
+  assert(ev(f.done(), null).channels[0].lost === null && !ev(f.done(), null).costs.length, 'no sim: the fact only');
+});
+step('a late first cast is its own point, not the longest pause', () => {
+  const s = simOf({ dps: 400, busy: 100 });
+  const f = new Fight(101); f.at = 6; const r = ev(f.fill(101).done(), simOf({ dps: 400, busy: 101, dur: 101 })), o = cost(r, 'opener');
+  assert(o && o.title === 'Late first cast' && o.detail.startsWith('First cast at 0:06; the sim starts at once') && near(o.dps, 6 * r.rate / 101, 0.06) && !cost(r, 'idle') && r.opener.late && r.opener.first === 6, r.costs);
+  const g = new Fight(100); g.at = 6; g.fill(50).wait(10).fill(100); const q = ev(g.done(), s); assert(cost(q, 'opener') && cost(q, 'idle').detail.startsWith('11.5 s with no cast') && cost(q, 'idle').detail.includes('after your first cast'), q.costs);
+  const h = new Fight(100); h.at = 1; assert(!cost(ev(h.fill(100).done(), s), 'opener'), 'one second: no point of its own');
+  const n = ev(f.done(), null); assert(!n.costs.length && n.opener.late, 'no sim: said, not put into numbers');
+});
+step('damage on adds: the boss alone next to the sim', () => {
+  const s = simOf({ dps: 1000, busy: 100, sorted: [700, 800, 900, 1000, 1100, 1200] });
+  const r = ev(new Fight(100).fill(70).fill(100, { target: ADD }).done(), s);   // 400 DPS, 280 of it on the boss
+  assert(near(r.dps, 400) && near(r.bossDps, 280) && near(r.bossPct, 28) && near(r.adds, 0.3, 0.001) && r.betterOf === 'boss' && r.better === 0 && r.pctNote.includes('on the boss alone: 28%'), [r.bossDps, r.bossPct, r.pctNote]);
+  const t = ev(new Fight(100).fill(98).fill(100, { target: ADD }).done(), s); assert(t.betterOf === 'all' && t.pctNote === '', 'a few adds: as it was');
+  assert(ev(new Fight(100).fill(100).done(), null).bossPct === null, 'no sim');
+});
+step('DoTs put on again by the boss, and Banes cast again for Amplify Curse, are no early recasts', () => {
+  const s = simOf({ dps: 3000, busy: 100, uptime: { corruption: 95, baneOfAgony: 95 } });
+  // the boss renews your Corruption at 10 s (no cast of yours): nothing lost by you
+  const f = new Fight(100).now('corruption', { t: 0 }); f.fill(100).dot('corruption', [[0, 28, [0, 10]]]).now('corruption', { t: 28.5 }).dot('corruption', [[28.5, 100, [28.5, 46.5, 64.5, 82.5]]]);
+  ['46.5', '64.5', '82.5'].forEach(t => f.now('corruption', { t: Number(t) }));
+  const r = ev(f.done(), s); assert(!cost(r, 'early:corruption') && !fact(r, 'early'), r.costs);
+  // Bane at 0, Amplify Curse at 3, Bane again at 3.5: the first Bane was the one too many (a global cooldown), not 10 ticks
+  const g = new Fight(100).now('baneOfAgony', { t: 0 }).now('amplifyCurse', { t: 3, offGcd: true, target: null }).now('baneOfAgony', { t: 3.5 }); g.fill(100).dot('baneOfAgony', [[0, 100, [0, 3.5, 27.5, 51.5, 75.5]]]);
+  ['27.5', '51.5', '75.5'].forEach(t => g.now('baneOfAgony', { t: Number(t) }));
+  const q = ev(g.done(), s), a = cost(q, 'amplify'); assert(!cost(q, 'early:baneOfAgony') && a && near(a.dps, 1.5 * q.rate / 100, 0.06) && a.detail.includes('Amplify Curse first'), q.costs);
 });
 step('the sim\'s buffs are named; a weaker sim changes nothing else', () => {
   const auras = names => ({ known: true, at: 'pull', list: names.map(n => ({ id: 1, name: n, share: 1, atPull: true, stacks: 1 })) });
@@ -431,7 +518,7 @@ function recordOf(r, dur) {
 if (WL) {
   const DUR = 150, sims = {};
   console.log('sim: ' + (fs.existsSync(path.join(ROOT, 'js', 'sim-worker.js')) ? 'js/sim-worker.js' : 'made here'));
-  const setup = b => { const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG))); cfg.fight.durationVarPct = 0; cfg.fight.duration = DUR; cfg.fight.targets = 1; cfg.fight.multiDot = false; return sims[b.key] || (sims[b.key] = { cfg, sim: makeSim(b, 'orc', cfg, DUR) }); };
+  const setup = b => { const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG))); cfg.fight.durationVarPct = 0; cfg.fight.durationVarSec = 0; cfg.gearMode = 'preBis'; cfg.fight.duration = DUR; cfg.fight.targets = 1; cfg.fight.multiDot = false; return sims[b.key] || (sims[b.key] = { cfg, sim: makeSim(b, 'orc', cfg, DUR) }); };
   step('a perfect imitation of fights of the sim costs at most 2% (five fights of every ready build)', () => {
     const out = [];
     for (const b of WL.BUILDS) {
@@ -455,7 +542,7 @@ if (WL) {
       const { cfg, sim } = setup(b), one = WL.simulateOnce(b, 'orc', cfg, { seed: 3, duration: DUR, log: true }), rec = recordOf(one, DUR);
       rec.casts = rec.casts.filter(c => c.t < DUR / 2); rec.dmg = rec.dmg.filter(d => d.t < DUR / 2 + 10);
       const f = new Fight(DUR); Object.assign(f.r, rec); const r = ev(f.done(), sim), sum = r.costs.reduce((s, c) => s + c.dps, 0);
-      assert(cost(r, 'idle') && r.costs[0].id === 'idle' && cost(r, 'idle').dps <= 1.35 * (sim.dps - r.dps) && cost(r, 'idle').dps >= 0.6 * (sim.dps - r.dps) && fact(r, 'idle').warn, b.key + ' ' + JSON.stringify(r.costs));
+      assert(cost(r, 'idle') && r.costs[0].id === 'idle' && cost(r, 'idle').dps <= 1.35 * (sim.dps - r.dps) && cost(r, 'idle').dps >= 0.6 * (sim.dps - r.dps) && fact(r, 'idle').warn, b.key + ' gap ' + Math.round(sim.dps - r.dps) + ' ' + JSON.stringify(r.costs));
       out.push(b.key + ' ' + Math.round(sum) + ' of ' + Math.round(sim.dps - r.dps));
     }
     return out.join(', ');

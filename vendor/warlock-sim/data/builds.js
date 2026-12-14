@@ -8,6 +8,8 @@
 //   oil        weapon oil key from WL.OILS
 //   rotation   ordered priority list; the engine casts the first action whose condition is met (engine/rotation.js).
 //   params     numbers of priority actions that have their own (round 104): { actionKey: { paramKey: value } }
+//   actWhen    extra conditions on priority actions (round 166); rules: APL lines of the build's own, 'rule:N' in the rotation
+//              (round 157; the first built-in build with one: Wrack DS, round 301)
 //
 // Round 105 (user): every build got "Life Tap when mana is below _% and more than _ s remain" right above its filler, each
 // with the best setting of the round-104 grid (04_EXPLORATION §41) — the user asked for all builds, also those under +0.5%.
@@ -30,6 +32,8 @@
 // (options.alwaysShowBestTrees — those two are already the top builds of their tree). Every build is also simulated with
 // "No race" (A62) as a baseline for the racials.
 // History of the earlier (Imp-first) list: rounds 3–13 in docs/03_BUILD_LOG.md.
+// Round 316 (user: "change the rotation for all builds to use curse of elements first because the other raiders need the
+// debuff"): Curse of the Elements is the first entry of every build's priority (the rotation card says why).
 window.WL = window.WL || {};
 
 WL.BUILDS = [
@@ -49,7 +53,7 @@ WL.BUILDS = [
     // worth −0.03% ±0.03 at 180 s, −0.07% at 120 s and 300 s, −0.73% at 60 s (tools/explore-apl.js, 20,000 / 10,000 fights, Orc).
     // Round 219 (user chose "best per build"): Activate trinket right above the filler — on-use trinkets right before a Shadow Bolt,
     // from the pull (Weakness Analyzer vs the old "with your other cooldowns": ±0.00% / +0.13% / +0.06% at 180 / 120 / 300 s; tools/explore-trinket.js).
-    rotation: ['deathCoilFinisher', 'bane', 'curseOfElements', 'searingPainBrand', 'corruption', 'lifeTapNeed', 'activateTrinket', 'shadowBolt'],
+    rotation: ['curseOfElements', 'deathCoilFinisher', 'bane', 'searingPainBrand', 'corruption', 'lifeTapNeed', 'activateTrinket', 'shadowBolt'],
     // Round 282 (user: "yes apply all three", after round 280 compared the build with another Forever sim's): Searing Pain also
     // renews Demonic Brand when it has less than 3 s left, and no "Life Tap when needed" while Bane of Doom has 0-15 s left (its explosion
     // then lands with Improved Shadow Bolt and your other bonuses up). Round 280 at the page's defaults: +6.15 ± 0.28 DPS (brand < 3 s +3.54,
@@ -72,10 +76,13 @@ WL.BUILDS = [
       bane: 5, cataclysm: 3, aftermath: 2, ruin: 5, agonizingFlames: 3,
     },
     pet: 'imp', sacrifice: 'succubus', oil: 'firestone',
-    // Round 219 (user chose "best per build"): Activate trinket on top, only once 60 s have gone (ties the old rule: +0.00% / −0.03% / +0.00%;
-    // right above the filler −0.12%).
-    rotation: ['activateTrinket', 'deathCoilFinisher', 'searingPainBrand', 'lifeTapPet', 'bane', 'curseOfElements', 'immolate', 'soulFire', 'corruption', 'lifeTapNeed', 'searingPain'],
-    actWhen: { activateTrinket: { t: 'fight', what: 'elapsed', op: '>=', v: 60 } },
+    // Round 219 (user chose "best per build") had Activate trinket on top, only once 60 s had gone. Round 344 (Xn: "yes look at the
+    // fire demo trinkets" → "yes do it"): no Activate trinket, so the trinkets follow their "Use" setting (default 'cds': wait for the
+    // Doom explosion unless waiting costs a quarter of a use, A77). The 60 s rule never used a trinket in a 60 s fight and lost up to
+    // +12 DPS at 120 s; over every on-use trinket of the Trinkets tab (10 × 1,000 paired, level 63) this is +12.2 / +0.9 / +0.9 / +0.8
+    // / +0.7 DPS at 60 / 120 / 180 / 240 / 300 s, worst cell −0.19 ± 0.07; the default gear at 180 s +0.01 ± 0.01. Using them whenever
+    // ready instead loses up to 9.5 at 120 s (the cooldown misses the explosion).
+    rotation: ['curseOfElements', 'deathCoilFinisher', 'searingPainBrand', 'lifeTapPet', 'bane', 'immolate', 'soulFire', 'corruption', 'lifeTapNeed', 'searingPain'],
     params: { lifeTapNeed: { pct: 80, sec: 45 } },   // round 168 (user): Life Tap only when the rest of the fight needs it and no free mana is ready, same numbers (default settings ±0.00%, max buffs +0.1 … +5.9%). Round 105 (user): Life Tap below 80% mana with more than 45 s left, +0.95% (10,000 fights)
   },
   {
@@ -91,7 +98,7 @@ WL.BUILDS = [
       baneOfHavoc: 1, fireAndBrimstone: 3, shadowAndFlame: 5, incinerate: 1,
     },
     pet: 'succubus', sacrifice: null, oil: 'firestone',
-    rotation: ['deathCoilFinisher', 'bane', 'curseOfElements', 'immolate', 'corruption', 'conflagrate', 'shadowburn', 'lifeTapNeed', 'incinerate'],
+    rotation: ['curseOfElements', 'deathCoilFinisher', 'bane', 'immolate', 'corruption', 'conflagrate', 'shadowburn', 'lifeTapNeed', 'incinerate'],
     params: { lifeTapNeed: { pct: 50, sec: 25 } },   // round 168 (user): Life Tap only when the rest of the fight needs it and no free mana is ready, same numbers (default settings ±0.00%, max buffs +0.1 … +5.9%). Round 105 (user): Life Tap below 50% mana with more than 25 s left, +0.36% (10,000 fights)
   },
   {
@@ -109,14 +116,18 @@ WL.BUILDS = [
     pet: null, sacrifice: 'succubus', oil: 'firestone',
     // Round 219 (user chose "best per build"): Activate trinket right above the filler (−0.01% / +0.16% / +0.04%). Incinerate Pandemic
     // keeps the old rule: no place in its priority beat it (above the filler −0.11% / −0.01% / −0.05%).
-    rotation: ['deathCoilFinisher', 'bane', 'curseOfElements', 'immolate', 'corruption', 'conflagrate', 'shadowburn', 'lifeTapNeed', 'activateTrinket', 'incinerate'],
+    rotation: ['curseOfElements', 'deathCoilFinisher', 'bane', 'immolate', 'corruption', 'conflagrate', 'shadowburn', 'lifeTapNeed', 'activateTrinket', 'incinerate'],
     params: { lifeTapNeed: { pct: 50, sec: 25 } },
   },
   {
     key: 'wrack_ds', short: 'Wrack DS',
     name: 'Wrack DS – Affliction (Wrack), Imp sacrificed',
-    notes: '35/11/5. Deep Affliction with Wrack as the filler and the Imp sacrificed for +15% Shadow (Demonic Sacrifice): no demon in the fight. While Wrack channels, Corruption, Bane of Agony and Siphon Life tick twice as often, and those three are what Soul Siphon counts, so all three are kept up (Bane of Agony, never Bane of Doom). A Nightfall proc is held for 2 seconds so it does not cut a Wrack short. Life Tap comes right after a full Wrack, when the 5-second rule is already over, and only when the rest of the fight needs the mana. Cooldowns: Amplify Curse goes on the first Bane of Agony; the potion and your trinket are used at the first Wrack, once the DoTs are up (DoT ticks read your spell power as they land, so the opening casts gain nothing from them); Blood Fury and Power Infusion wait until the amplified Bane of Agony has 17 s or less left, to cover its biggest ticks. Suppression, Improved Corruption, Improved Life Tap, Pandemic, Amplify Curse, Malevolence, Siphon Life, Nightfall, Shadow Mastery, Soul Siphon and Improved Bane of Agony; Demonic Embrace, Fel Vitality and Demonic Aegis lead to Demonic Sacrifice; Improved Shadow Bolt for the Shadow Trance bolts.',
+    notes: '35/11/5. Deep Affliction with Wrack as the filler and the Imp sacrificed for +15% Shadow (Demonic Sacrifice): no demon in the fight. While Wrack channels, Corruption, Bane of Agony and Siphon Life tick twice as often, and those three are what Soul Siphon counts, so all three are kept up (Bane of Agony, never Bane of Doom). A Nightfall proc is used right away after a DoT cast or a full Wrack; Wrack is cut for it only when the proc is about to run out (6 s left). When you are free anyway, Bane of Agony is recast with 1 s or less left and Siphon Life with 2 s or less, so they do not have to cut the next Wrack. Life Tap comes right after a full Wrack, when the 5-second rule is already over, and only when the rest of the fight needs the mana. Cooldowns: Amplify Curse goes on the first Bane of Agony; the potion and your trinket are used at the first Wrack, once the DoTs are up (DoT ticks read your spell power as they land, so the opening casts gain nothing from them); Blood Fury and Power Infusion wait until the amplified Bane of Agony has 17 s or less left, to cover its biggest ticks. Suppression, Improved Corruption, Improved Life Tap, Pandemic, Amplify Curse, Malevolence, Siphon Life, Nightfall, Shadow Mastery, Soul Siphon and Improved Bane of Agony; Demonic Embrace, Fel Vitality and Demonic Aegis lead to Demonic Sacrifice; Improved Shadow Bolt for the Shadow Trance bolts.',
     talents: {
+      // round 302 (user): −1 Improved Corruption +1 Cataclysm (+3.93 ± 0.14 Pre-BiS, +3.99 ± 0.15 Max, Orc, 20 × 1,000
+      // paired, on round 301's rotation): 35/11/5 → 34/11/6. Corruption casts 0.4 s now, inside its global cooldown.
+      // Round 307 (user: "go back to 35/11/0 for wrack"; that is 46 points, so the talents of before round 302): 35/11/5 again,
+      // Corruption instant (−3.66 ± 0.12 / −3.73 ± 0.12 / −3.32 ± 0.12 DPS at 180 / 120 / 240 s, Orc, 20 × 1,000 paired; the user's call)
       suppression: 5, improvedCorruption: 5, improvedLifeTap: 2, pandemic: 3, amplifyCurse: 1, malevolence: 5, siphonLife: 1, nightfall: 2,
       shadowMastery: 5, soulSiphon: 3, wrack: 1, improvedBaneOfAgony: 2,
       demonicEmbrace: 5, felVitality: 3, demonicAegis: 2, demonicSacrifice: 1,
@@ -147,8 +158,21 @@ WL.BUILDS = [
     // −9.5 at 50, −7.7 at 100. The gain is a timing artifact: the hasted GCD (1.47 s) starts a Wrack 30 ms before Corruption's
     // half-way extra tick, whose next one then falls into the 150 ms after a full Wrack; any latency moves it. So the number
     // stays 0 here (main: "leave it at 0").
-    rotation: ['deathCoilFinisher', 'corruption', 'baneOfAgony', 'shadowTrance', 'siphonLife', 'curseOfElements', 'lifeTapNeed', 'activateTrinket', 'wrack'],
-    actWhen: { lifeTapNeed: { t: 'fsr', op: '>=', v: 6 }, shadowTrance: { t: 'aura', aura: 'shadowTrance', op: '<=', v: 8 } },
+    // Round 301 (user: "do 1": search the Wrack DS rotation again, clear wins applied): +6.46 ± 0.16 DPS at the page defaults
+    // (951.47 → 957.93, Orc, 20 × 1,000 fights paired). A DoT cast or a full Wrack leaves you free: less than 1.9 s since the last
+    // mana spent (the global cooldown of that cast) or 5.5 s and more (the 6 s of a Wrack are over). A running Wrack is not free.
+    // - Shadow Trance at once when free; a running Wrack is cut for it only with 6 s or less left (was: 8 s, free or not).
+    // - rules: Bane of Agony with ≤ 1 s and Siphon Life with ≤ 2 s left are recast early when free, right above their own actions,
+    //   which keep doing the rest (missing → recast, also in a running Wrack).
+    rotation: ['curseOfElements', 'deathCoilFinisher', 'corruption', 'rule:0', 'baneOfAgony', 'shadowTrance', 'rule:1', 'siphonLife', 'lifeTapNeed', 'activateTrinket', 'wrack'],
+    rules: [
+      { spell: 'baneOfAgony', when: { t: 'all', c: [{ t: 'dot', spell: 'baneOfAgony', op: '<=', v: 1 },
+        { t: 'any', c: [{ t: 'fsr', op: '<', v: 1.9 }, { t: 'fsr', op: '>=', v: 5.5 }] }, { t: 'paysOff', spell: 'baneOfAgony' }] } },
+      { spell: 'siphonLife', when: { t: 'all', c: [{ t: 'dot', spell: 'siphonLife', op: '<=', v: 2 },
+        { t: 'any', c: [{ t: 'fsr', op: '<', v: 1.9 }, { t: 'fsr', op: '>=', v: 5.5 }] }, { t: 'paysOff', spell: 'siphonLife' }] } },
+    ],
+    actWhen: { lifeTapNeed: { t: 'fsr', op: '>=', v: 6 },
+      shadowTrance: { t: 'any', c: [{ t: 'aura', aura: 'shadowTrance', op: '<=', v: 6 }, { t: 'fsr', op: '<', v: 1.9 }, { t: 'fsr', op: '>=', v: 5.5 }] } },
     params: { lifeTapNeed: { pct: 40, sec: 25 } },
   },
 ];

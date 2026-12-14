@@ -226,6 +226,12 @@ step('where you and the sim parted: luck and play, only beyond their noise', () 
   const brief = run(300, { noise: { luckSd: 15, playSd: 12, n: 50 } }, new Fight(50).fill(50).done(), simOf({ dps: 500, dur: 50, busy: 50 })); assert(brief.split.text.includes('A fight this short says little') && brief.split.playClear === null, brief.split);
   const idle = run(250, { noise: { luckSd: 15, playSd: 12, n: 50 } }, new Fight(100).fill(50).done()); assert(idle.notes.some(n => n.includes('Of the 250 DPS') && n.includes('about 200')) && idle.costNote.includes('do not add them up'), [idle.notes, idle.costNote]);
   const still = run(400, { petAway: 25, demonDps: 100 }, null, simOf({ dps: 500, busy: 100, petDmg: 10000 })); assert(still.split.text.includes('your demon stood still (25.0 s)'), still.split);
+  // adds: the replay played the boss alone (its casts on adds keep their time, deal nothing): you are your damage on the boss alone
+  const adds = new Fight(100).fill(60).fill(100, { target: ADD }).done();   // 400 DPS in all, all of it from casts that took their time
+  const one = run(340, { youBossDps: 360, target: { id: 50, inst: 1, name: 'Ragnaros', boss: true }, left: { casts: 16, seconds: 40, share: 0.6 }, skipped: 16, noise: { luckSd: 15, playSd: 12, n: 50 } }, adds);
+  assert(near(one.split.you, 360) && near(one.split.luck, 20) && near(one.split.play, 160) && one.split.target === 'Ragnaros' && one.split.away === 40 && one.split.text.startsWith('On Ragnaros alone you did 360 DPS') && one.split.text.includes('within normal luck') && one.split.text.includes('40.0 s you spent on other enemies') && one.split.text.includes('no mistake when they had to die'), one.split);
+  assert(one.split.playClear === null && !one.split.reasons.some(t => /counts like damage on the boss/.test(t)) && !/could not be played/.test(one.split.text) && !/what was cast and when/.test(one.split.text), one.split);
+  const all = run(340, { noise: { luckSd: 15, playSd: 12, n: 50 } }, adds); assert(near(all.split.you, 400) && all.split.target === null && all.split.reasons.some(t => /counts like damage on the boss/.test(t)), 'without a one-target replay: as before');
   return A.split.text;
 });
 step('luck: crits and misses against the sim\'s chances', () => {
@@ -282,12 +288,51 @@ step('a log without casts: reasons, no zeros', () => {
   const B = an(Object.assign(f.done(), { debuffsRebuilt: true }), simOf({ dps: 3000 })); assert(B.dots === null && B.why.dots, B.why);
 });
 step('no sim: the facts of the log, no numbers that need it', () => {
-  const f = new Fight(100).fill(50).bar('shadowBolt', 2.4, { stopped: true }).dot('corruption', [[0, 28, [0, 10]]]).now('corruption', { t: 1 }).now('corruption', { t: 3 }).now('corruption', { t: 5 }).buff('shadowTrance', [[20, 30]]); f.r.deaths.push({ t: 90, until: 100 });
+  const f = new Fight(100).fill(50).bar('shadowBolt', 2.4, { stopped: true }).dot('corruption', [[0, 28, [0, 10]]]).now('corruption', { t: 1 }).now('corruption', { t: 3 }).now('corruption', { t: 5 }).now('corruption', { t: 10 }).buff('shadowTrance', [[20, 30]]); f.r.deaths.push({ t: 90, until: 100 });
   for (const game of ['forever', 'classic']) {
     const A = an(Object.assign(f.done(), { game }), null);
     assert(A.focus.length >= 4 && A.focus.every(x => x.dps === null) && A.focus[0].id === 'idle' && focus(A, 'dead') && focus(A, 'stopped') && focus(A, 'early:corruption') && A.split === null && A.luck === null && score(A, 'activity') !== null && score(A, 'dots') === null && A.phases.every(p => p.simDps === null && p.simActive === null) && A.dots.every(d => d.simUptime === null) && A.opener.sim === null, A.focus);
     assert(!/about \d+ DPS/.test(A.text), A.text);
   }
+});
+step('raids: a late first cast, two Warlocks on the curse, Amplify Curse, adds and several bosses', () => {
+  // first cast at 0:06: its own row, and "Keep casting" names another pause, not 0:00
+  const f = new Fight(101); f.at = 6; f.fill(50).wait(4).fill(101);
+  const A = an(f.done(), simOf({ dps: 400, busy: 101, dur: 101 })), o = focus(A, 'opener'), k = focus(A, 'idle');
+  assert(o && o.title === 'Begin sooner after the pull' && o.detail.startsWith('First cast at 0:06; the sim starts at once') && o.dps > 0, A.focus);
+  assert(!k || (!k.detail.includes('from 0:00') && k.detail.includes('after your first cast')), k);
+  const n = an(f.done(), null); assert(focus(n, 'opener') && focus(n, 'opener').dps === null, 'no sim: said without a number');
+  // another Warlock's curse took yours off: no "Keep Curse of the Elements up", a tip to agree
+  const both = { id: 1, name: 'Curse of the Elements', share: 0.998, mine: true, other: true };
+  const c = new Fight(100, { bossDebuffs: { known: true, list: [both] }, otherCoe: true, warlocks: 2 }).now('curseOfElements', { t: 0.3 }); c.at = 1.8; c.fill(100).dot('curseOfElements', [[0.3, 0.9]]);
+  const C = an(c.done(), simOf({ dps: 3000, busy: 100, uptime: { curseOfElements: 99.8 } })), t = focus(C, 'coeTwice');
+  assert(!focus(C, 'coe') && t && t.title === 'Agree who keeps Curse of the Elements up' && t.times.length === 1, C.focus);
+  // Bane, Amplify Curse, Bane again: a row of its own, no ticks lost
+  const g = new Fight(100).now('baneOfAgony', { t: 0 }).now('amplifyCurse', { t: 3, offGcd: true, target: null }).now('baneOfAgony', { t: 3.5 }); g.fill(100).dot('baneOfAgony', [[0, 100, [0, 3.5, 27.5, 51.5, 75.5]]]);
+  [27.5, 51.5, 75.5].forEach(x => g.now('baneOfAgony', { t: x }));
+  const G = an(g.done(), simOf({ dps: 3000, busy: 100, uptime: { baneOfAgony: 95 } }));
+  assert(focus(G, 'amplify') && focus(G, 'amplify').title === 'Amplify Curse before the Bane' && !focus(G, 'early:baneOfAgony') && dot(G, 'baneOfAgony').lostTicks === 0 && dot(G, 'baneOfAgony').amplified === 1, G.focus);
+  // 20 s on an add: the gap of the DoT meanwhile is not shown, the time judged is said
+  const m = new Fight(100).fill(30).fill(50, { target: ADD }).fill(100).dot('corruption', [[0, 30], [50, 100]]);
+  const M = an(m.done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 95 } }));
+  assert(!focus(M, 'dot:corruption') && dot(M, 'corruption').gaps.length === 0 && dot(M, 'corruption').judgedUptime === 1 && score(M, 'dots') >= 95 && /judged/.test(A.scores.concat(M.scores).find(x => x.id === 'dots').text + M.scores.find(x => x.id === 'dots').text), [M.focus, dot(M, 'corruption')]);
+  // adds: the boss alone in the text, "better than" from the boss alone
+  const ad = new Fight(100).fill(70).fill(100, { target: ADD });
+  const D = an(ad.done(), simOf({ dps: 1000, busy: 100, sorted: [200, 250, 300, 350] }));
+  assert(/on the boss alone 280 DPS, 28%/.test(D.text) && /\(boss alone\)/.test(D.text) && D.notes.some(x => x.includes('on the boss alone: 28% of the sim')), D.text);
+  const cmp = compare({ record: ad.done(), sim: simOf({ dps: 1000, busy: 100 }) }, { record: new Fight(100).fill(100).done(), sim: simOf({ dps: 1000, busy: 100 }) }, SPELLS);
+  const bp = cmp.rows.find(x => x.id === 'bossPct'); assert(bp && bp.a === '28%' && bp.b === '40%' && cmp.rows.find(x => x.id === 'pct').label === 'Share of the sim, adds counted', cmp.rows);
+  // two bosses: a DoT on each, each named
+  const B2 = { id: 51, inst: 1, name: 'Second', boss: true }, two = new Fight(100, { bosses: [{ id: 50 }, { id: 51 }] }).fill(50).fill(100, { target: B2 }).dot('corruption', [[0, 50]]).dot('corruption', [[50, 100]], B2);
+  const W = an(two.done(), simOf({ dps: 3000, busy: 100, uptime: { corruption: 95 } }));
+  assert(W.ev.dotsJudged && !focus(W, 'dot:corruption') && dot(W, 'corruption').bosses.length === 2 && near(dot(W, 'corruption').uptime, 1), dot(W, 'corruption'));
+  // Wracks cut short: "Let Wrack run longer", the shortest moments, ticks per cast in the spells
+  const wf = new Fight(120); for (let i = 0; i < 40; i++) { const t0 = wf.at; wf.bar('wrack', 2.8, { channel: true }); for (let j = 1; j <= 2; j++) wf.hit('wrack', t0 + j, 300, { tick: true }); }
+  wf.dot('corruption', [[0, 120]]);
+  const WS = simOf({ dps: 2000, dur: 120, busy: 120, manaPerTap: 600, uptime: { corruption: 110 }, byKey: { wrack: { casts: 20, dmg: 36000, ticks: 120 } }, spells: Object.assign({}, simOf().spells, { wrack: { tickDmg: 300, ticks: 6, tickEvery: 1, duration: 6, cast: 0 } }) });
+  const WA = an(wf.done(), WS), wr = focus(WA, 'channel:wrack'), ws = WA.spells.find(x => x.key === 'wrack');
+  assert(wr && wr.title === 'Let Wrack run longer' && wr.detail.startsWith('Your Wracks gave 2.0 ticks each') && wr.detail.includes('The shortest at 0:00') && wr.times.length >= 4 && near(ws.ticksPerCast, 2) && near(ws.simTicksPerCast, 6) && near(ws.perCast, 600), [wr, ws]);
+  return o.detail;
 });
 step('zero, short, empty and broken fights', () => {
   const s = simOf();
@@ -450,7 +495,7 @@ if (WL) {
   const DUR = 150, made = {};
   const setup = b => {
     if (made[b.key]) return made[b.key];
-    const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG))); cfg.fight.durationVarPct = 0; cfg.fight.duration = DUR; cfg.fight.targets = 1; cfg.fight.multiDot = false;
+    const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG))); cfg.fight.durationVarPct = 0; cfg.fight.durationVarSec = 0; cfg.gearMode = 'preBis'; cfg.fight.duration = DUR; cfg.fight.targets = 1; cfg.fight.multiDot = false;
     const sim = worker({ type: 'run', job: { character: { buildKey: b.key, race: 'orc' }, dur: DUR, iterations: 200 } }).sim;
     return (made[b.key] = { cfg, sim, review: makeReview(b, cfg, DUR, sim) });
   };

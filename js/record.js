@@ -1,6 +1,7 @@
 // Turns the raw log events of one fight into a Record (see docs/CONTRACT.md). Pure: no network, no page.
 // All text in here comes from the log and is untrusted; it is only copied, never used as a property name.
 import * as spellData from './spells.js';
+import { ITEM_PROCS, isRaidBuff } from './buffs.js';
 
 const PRE_SEC = 3;
 const CHANNELS = new Set(['drainLife', 'drainSoul', 'drainMana', 'wrack', 'hellfire', 'rainOfFire']);
@@ -81,6 +82,9 @@ function bossesOf(rep, fight, hitIds, damageTo) {
   const actor = (id) => rep.actors.get(id) || { id, name: '', subType: '' };
   const named = ids.filter((id) => str(actor(id).name) && str(actor(id).name).toLowerCase() === str(fight.name).toLowerCase());
   let found = ids.filter((id) => actor(id).subType === 'Boss');
+  // the enemy named like the fight is a boss too, whatever its type (Hyjal: Sylvestris Dusksong is an NPC, her Stormwraith the
+  // Boss), unless a Boss-type enemy has that name already: then the NPCs of that name are its copies (Anara Chillwind's 15 images)
+  if (!fight.isPull && found.length && !found.some((id) => named.includes(id))) found = [...new Set([...found, ...named])];
   if (fight.isPull) { // the list of a dungeon run holds the bosses of all its pulls
     const here = found.filter((id) => hitIds.has(id));
     found = named.length ? [...new Set([...named, ...here])] : here;
@@ -118,12 +122,14 @@ function combatantOf(rep, fight, player, list) {
     gear.push({ slot: num(g.slot) ?? i, id: g.id, enchant: num(g.permanentEnchant) ?? null, ilvl: num(g.itemLevel) ?? null });
   });
   const auras = [];
+  const sources = [];                       // who put each aura on (the list may only hold the player's own)
   for (const a of arr(best.auras)) {
     if (!isObj(a)) continue;
     const id = num(a.ability) ?? num(a.abilityGameID) ?? (isObj(a.ability) ? num(a.ability.guid) : null) ?? num(a.guid) ?? num(a.id);
     if (id === null) continue;
     const known = rep.abilities.get(id);
     auras.push({ id, name: str(a.name) || str(known && known.name), stacks: num(a.stacks) ?? 1 });
+    sources.push(num(a.source) ?? (isObj(a.source) ? num(a.source.id) : null));
   }
   const stats = {};
   for (const [k, v] of Object.entries(best)) {
@@ -134,7 +140,7 @@ function combatantOf(rep, fight, player, list) {
   // Forever: talents is empty, talentTree holds [{id, rank, nodeID}]
   const filled = (v) => isObj(v) && Object.keys(v).length > 0;
   const talents = filled(best.talents) ? best.talents : filled(best.talentTree) ? best.talentTree : best.talents ?? best.talentTree ?? null;
-  return { ts: best.timestamp, aurasKnown: Array.isArray(best.auras), weapon: weaponOf(best.gear), info: { gear, talents, specID: num(best.specID), auras, stats } };
+  return { ts: best.timestamp, aurasKnown: Array.isArray(best.auras), sources, weapon: weaponOf(best.gear), info: { gear, talents, specID: num(best.specID), auras, stats } };
 }
 
 // ---- main ----
@@ -241,7 +247,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     const name = abilityName(e);
     const amount = amountOf(e);
     return {
-      t: timeOf(e), key: pet === null ? ownKey(id, name) ?? other(id) : petKey(id, name), id, name, amount,
+      t: timeOf(e), key: pet === null ? ownKey(id, name) ?? (ITEM_PROCS.has(id) ? 'trinket:' + ITEM_PROCS.get(id) : other(id)) : petKey(id, name), id, name, amount,
       hit: e.type === 'miss' && num(e.hitType) === null ? 'miss' : hitOf(e, amount), tick: e.tick === true, pet, target: targetFor(e),
       resisted: Math.max(0, num(e.resisted) ?? 0), hp: healthOf(e),
     };
@@ -501,10 +507,23 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   else if (new Set(foreign.map(sourceOf)).size > 1) otherCoe = false; // the list holds everybody's debuffs, and it is not in it
 
   // ---- channels: until the debuff came off, else the last tick ----
+  // A recast of the same channel that missed does not end the one running (Forever, Wrack: its ticks go on, its debuff stays): the
+  // running one goes on until the next cast after the miss, and the miss itself is over at once.
+  const chans = casts.filter((c) => c.limit !== undefined);
+  for (const c of chans) {
+    if (c.missed) continue;
+    for (let guard = 0; guard < 20; guard++) {
+      const n = chans.find((x) => x !== c && x.missed && !x.swallowed && x.key === c.key && Math.abs(x.t - c.limit) <= 0.05 && place(x.target) === place(c.target));
+      if (!n) break;
+      c.limit = n.limit;
+      n.swallowed = true;
+    }
+  }
   for (const c of casts) {
     if (c.limit === undefined) continue;
     const limit = c.limit;
     delete c.limit;
+    if (c.swallowed) { delete c.swallowed; c.end = c.t; continue; }
     const iv = c.target ? debuffs.filter((d) => d.key === c.key && place(d.target) === place(c.target))
       .flatMap((d) => d.intervals).find((x) => x.start <= c.t + 0.5 && x.end > c.t + 0.5) : null;
     let end = null;
@@ -583,8 +602,21 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   if (!listed) takeList();
   const share = (intervals) => round(Math.min(1, intervals.reduce((sum, iv) => sum + iv.end - iv.start, 0) / dur));
   const buffs = [];
-  const auras = { known: !!combatant && combatant.aurasKnown, at: null, list: [] };
+  const auras = { known: !!combatant && combatant.aurasKnown, at: null, list: [], others: null };
   if (auras.known) auras.at = Math.abs(combatant.ts - fight.start) <= 5000 ? 'pull' : 'run';
+  // Buffs of other players: Forever logs may hold only the player's own (every aura of the gear line and every buff line from
+  // the player). others = false then: the raid's buffs are not in the log, which is not the same as missing.
+  {
+    const foreign = (s) => s !== null && s !== player.id && !petIds.has(s);
+    const from = combatant ? combatant.sources : [];
+    if (buffEvents.some((e) => foreign(sourceOf(e))) || from.some(foreign)) auras.others = true;
+    else if (auras.known && from.length >= 2 && from.every((s) => s === player.id)) auras.others = false;
+    // then which raid buffs the report shows at all (its list of abilities: cast on anybody in it)
+    if (auras.others === false) {
+      auras.inReport = [];
+      for (const a of rep.abilities.values()) if (auras.inReport.length < 60 && isRaidBuff(a.id, a.name)) auras.inReport.push({ id: a.id, name: str(a.name) });
+    }
+  }
   for (const b of buffMap.values()) {
     if (b.open !== null) b.intervals.push({ start: b.open, end: dur });
     const intervals = clip(b.intervals), short = moments(b.intervals, b.key);
@@ -605,17 +637,39 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     return bosses.list.length ? bosses.list[0].id + ':1' : null;
   }
   const onBoss = new Map();
-  for (const e of slice(events.bossDebuffs, debuffTypes)) {
-    const target = targetFor(e);
-    if (!target || place(target) !== main) continue;
+  const lines = slice(events.bossDebuffs, debuffTypes).filter((e) => { const tg = targetFor(e); return !!tg && place(tg) === main; });
+  const own = (who) => who === player.id || petIds.has(who);
+  // each source on its own: who had it up when (sources), and when the player's own was taken off as another put the same on (replaced)
+  const bySource = new Map();
+  const sourceFor = (id, who) => {
+    const k = id + '|' + who;
+    if (!bySource.has(k)) bySource.set(k, { id, who, intervals: [], open: null, seen: false });
+    return bySource.get(k);
+  };
+  const same = (a, b) => a === b || (keyOf(a, '') !== null && keyOf(a, '') === keyOf(b, ''));
+  for (const e of lines) {
+    const id = abilityOf(e), who = sourceOf(e), t = timeOf(e), x = sourceFor(id, who), first = !x.seen;
+    x.seen = true;
+    if (e.type === 'removedebuff') {
+      if (x.open !== null) x.intervals.push({ start: x.open, end: t }); else if (first) x.intervals.push({ start: 0, end: t });
+      x.open = null;
+      if (own(who) && lines.some((o) => o !== e && !own(sourceOf(o)) && (o.type === 'applydebuff' || o.type === 'refreshdebuff') && same(abilityOf(o), id) && Math.abs(timeOf(o) - t) <= 0.05)) {
+        const d = onBoss.get(id) || { replaced: [] };
+        if (!onBoss.has(id)) onBoss.set(id, { id, name: abilityName(e), intervals: [], open: null, by: new Set(), seen: false, mine: false, other: false, replaced: d.replaced });
+        onBoss.get(id).replaced.push(t);
+      }
+    } else if (e.type !== 'removedebuffstack' && x.open === null) x.open = e.type === 'applydebuff' || !first ? t : 0;
+  }
+  for (const e of lines) {
     const id = abilityOf(e);
     const t = timeOf(e);
-    if (!onBoss.has(id)) onBoss.set(id, { id, name: abilityName(e), intervals: [], open: null, by: new Set(), seen: false, mine: false, other: false });
+    if (!onBoss.has(id)) onBoss.set(id, { id, name: abilityName(e), intervals: [], open: null, by: new Set(), seen: false, mine: false, other: false, replaced: [] });
     const d = onBoss.get(id);
     const who = sourceOf(e);
     const first = !d.seen;
     d.seen = true;
-    if (who === player.id || petIds.has(who)) d.mine = true; else d.other = true;
+    if (!d.name) d.name = abilityName(e);
+    if (own(who)) d.mine = true; else d.other = true;
     if (e.type === 'removedebuff') {
       if (d.by.has(who)) d.by.delete(who); else d.by.clear(); // a debuff several players share comes off at once
       if (d.by.size) continue;
@@ -627,10 +681,14 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
       if (e.type === 'applydebuff' || !d.by.size) d.by.add(who);
     }
   }
+  for (const x of bySource.values()) if (x.open !== null) { x.intervals.push({ start: x.open, end: dur }); x.open = null; }
   for (const d of onBoss.values()) {
     if (d.open !== null) d.intervals.push({ start: d.open, end: dur });
     const intervals = clip(d.intervals);
-    if (intervals.length) bossDebuffs.list.push({ id: d.id, name: d.name, share: share(intervals), mine: d.mine, other: d.other });
+    if (!intervals.length) continue;
+    const sources = [...bySource.values()].filter((x) => x.id === d.id).map((x) => ({ id: x.who, share: share(clip(x.intervals)) }))
+      .filter((x) => x.share > 0).sort((a, b) => b.share - a.share);
+    bossDebuffs.list.push({ id: d.id, name: d.name, share: share(intervals), mine: d.mine, other: d.other, sources, replaced: [...new Set(d.replaced.map(round))].sort((a, b) => a - b) });
   }
   const isCoe = (id, name) => keyOf(id, name) === 'curseOfElements';
   if (bossDebuffs.known) {

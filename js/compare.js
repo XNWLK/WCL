@@ -73,7 +73,10 @@ function readRows(a, b) {
   const byDps = margin(a, b, sdOf, 0.05 * top), byPct = margin(a, b, sdPct, 5);
   row('dps', 'DPS, pet included', s => s.ev.dps, one, { up: true, by: byDps });
   if ([a, b].some(s => num(s.adds) > 0.05)) row('bossDps', 'DPS on the boss alone', s => s.bossDps, one, { up: true, by: byDps });
-  row('pct', 'Share of the sim', s => s.ev.pct, v => Math.round(v) + '%', { up: true, by: byPct });
+  const adds = [a, b].some(s => num(s.adds) > 0.05);
+  row('pct', adds ? 'Share of the sim, adds counted' : 'Share of the sim', s => s.ev.pct, v => Math.round(v) + '%', { up: true, by: byPct });
+  // the sim plays one target: with adds, the damage on the boss(es) alone is the fair comparison
+  if (adds) row('bossPct', 'Share of the sim, boss alone', s => s.ev.bossPct, v => Math.round(v) + '%', { up: true, by: byPct });
   row('replay', 'Your casts with average luck (estimate)', s => s.A.split && s.A.split.replay, v => whole(v) + ' DPS', { up: true, by: margin(a, b, playSd, 0.05 * top) });
   row('dur', 'Length', s => (s.dur > 0 ? s.dur : null), clock);
   row('activity', 'Activity score', s => s.score('activity'), String, { up: true, by: 5 });
@@ -177,7 +180,7 @@ function say(a, b, rows, dots, spells, name) {
     if (up.length) lines.push('Most of it: ' + listed(up.map(s => s.name + ' (' + whole(s.d) + ')')) + '.');
     const why = rows.filter(r => r.better === ahead.k && ['activity', 'dots', 'cooldowns', 'stopped', 'demonActive', 'dead', 'waits'].indexOf(r.id) >= 0).slice(0, 3);
     if (why.length) lines.push('Better there: ' + listed(why.map(r => r.label.toLowerCase().replace(/^dot/, 'DoT') + ' (' + (ahead.k === 'a' ? r.a + ' against ' + r.b : r.b + ' against ' + r.a) + ')')) + '.');
-    const p = rows.find(r => r.id === 'pct');
+    const p = rows.find(r => r.id === 'bossPct') || rows.find(r => r.id === 'pct');
     if (p && p.better && p.better !== ahead.k) lines.push('Next to the sim, which knows gear and buffs, ' + ahead.m + ' did better, by more than luck usually makes.');
   }
   return lines.join(' ').slice(0, 600);

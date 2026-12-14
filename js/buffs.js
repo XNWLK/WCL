@@ -42,11 +42,20 @@ export const BUFF_MAP = Object.freeze([
   C('greaterArcaneElixir', 'Greater Arcane Elixir', [17539, 16889], { usual: true, names: ['Greater Arcane Elixir'] }),
   C('shadowPower', 'Elixir of Shadow Power', [11474], { usual: true, names: ['Shadow Power', 'Elixir of Shadow Power'] }),
   C('firePower', 'Elixir of Fire Power', [7844], { usual: true, names: ['Fire Power', 'Elixir of Fire Power'] }),
-  C('elixirOwl', 'Elixir of the Owl', [1250940], { usual: true, names: ['Elixir of the Owl'] }),
-  C('elixirSages', 'Elixir of Sages', [1250941], { usual: true, names: ['Elixir of Sages'] }),
+  // one crit elixir at a time (the sim's group critElixir); the sim's page default is Mongoose (v262)
+  C('elixirOwl', 'Elixir of the Owl', [1250940], { group: 'critElixir', names: ['Elixir of the Owl'] }),
+  C('elixirSages', 'Elixir of Sages', [1250941], { group: 'critElixir', names: ['Elixir of Sages'] }),
+  C('elixirMongoose', 'Elixir of the Mongoose', [17538], { usual: true, group: 'critElixir', names: ['Elixir of the Mongoose'] }),
   C('greaterMageblood', 'Greater Mageblood Elixir', [1250948], { usual: true, names: ['Greater Mageblood Elixir'] }),
   C('spiritOfZanza', 'Spirit of Zanza', [24382], { names: ['Spirit of Zanza'] }),
-  C('cerebralCortex', 'Cerebral Cortex Compound', [10690, 10692], { names: ['Infallible Mind', 'Cerebral Cortex Compound'] }),
+  // Blasted Lands: one at a time (the sim's group blastedLands). Spell ids and names checked in the game's spell table (SpellName).
+  C('cerebralCortex', 'Cerebral Cortex Compound', [10690, 10692], { group: 'blastedLands', names: ['Infallible Mind', 'Cerebral Cortex Compound'] }),
+  C('gizzardGum', 'Gizzard Gum', [10693], { group: 'blastedLands', names: ['Spiritual Domination', 'Gizzard Gum'] }),
+  C('lungJuiceCocktail', 'Lung Juice Cocktail', [10668], { group: 'blastedLands', names: ['Spirit of Boar', 'Spirit of the Boar', 'Lung Juice Cocktail'] }),
+  C('rumseyRumBlackLabel', 'Rumsey Rum Black Label', [25804], { group: 'rum', names: ['Rumsey Rum Black Label'] }),
+  C('rumseyRumDark', 'Rumsey Rum Dark', [25722], { group: 'rum', names: ['Rumsey Rum Dark'] }),
+  C('rumseyRum', 'Rumsey Rum', [20875], { group: 'rum', names: ['Rumsey Rum'] }),
+  C('rumseyRumLight', 'Rumsey Rum Light', [25037], { group: 'rum', names: ['Rumsey Rum Light'] }),
   C('bakedSalmon', 'Baked Salmon / Lobster Stew', [1249520], { usual: true, food: true }),                                       // Well Fed: spell damage
   C('soaringPamplona', 'Soaring Pamplona / Bat Hachee / Prehistoric Pulled Raptor', [1249521, 1248421], { food: true }),         // Well Fed: Intellect
   C('hotSmokedBass', 'Hot Smoked Bass', [1249523], { food: true }),                                                              // Well Fed: crit
@@ -62,6 +71,7 @@ export const BUFF_MAP = Object.freeze([
   C('majorSpellblasting', 'Major Spellblasting Potion', [1251932], { usual: true, seen: 'use', group: 'potion', names: ['Major Spellblasting Potion'] }),
   C('elementalPurging', 'Potion of Elemental Purging', [1252558], { seen: 'use', skip: 'it only works against Elementals, which the log does not tell', names: ['Potion of Elemental Purging'] }),
   C('goblinSapper', 'Goblin Sapper Charge', [13241], { seen: 'use', engineering: true, names: ['Goblin Sapper Charge'] }),
+  C('arcaniteDragonling', 'Arcanite Dragonling', [19804], { seen: 'use', engineering: true, names: ['Arcanite Dragonling'] }),
   C('denseDynamite', 'Dense Dynamite', [23063], { seen: 'use', group: 'explosive', engineering: true, names: ['Dense Dynamite'] }),
   C('thoriumGrenade', 'Thorium Grenade', [19769], { seen: 'use', group: 'explosive', engineering: true, names: ['Thorium Grenade'] }),
   C('demonicRune', 'Demonic / Dark Rune', [16666, 27869], { usual: true, seen: 'use', names: ['Demonic Rune', 'Dark Rune'] }),
@@ -74,6 +84,10 @@ export const BUFF_MAP = Object.freeze([
   D('judgementOfWisdom', 'Judgement of Wisdom', [20186, 20354, 20355], { usual: true, names: ['Judgement of Wisdom'] }),
 ].map((x) => Object.freeze(x)));
 
+/** Damage of an item's own effect that the log names by the effect: spell id -> the item (the sim's row 'trinket:<item>').
+ *  1315996 Grounded Electroshock = Bolt's Charged Eyeball (seen on the real Hyjal log; the sim knows the trinket since v262). */
+export const ITEM_PROCS = new Map([[1315996, 280032]]);
+
 /** Ids or names listed under two keys of the same side (must be empty; tools/check-sim.mjs looks). */
 export const BUFF_CLASHES = [];
 const ON_YOU = { ids: new Map(), names: new Map() }, ON_BOSS = { ids: new Map(), names: new Map() }, WEAPON = new Map(), BY_KEY = new Map();
@@ -85,6 +99,8 @@ for (const x of BUFF_MAP) {
   for (const n of x.names || []) put(side.names, n.toLowerCase(), x, 'name');
   for (const id of x.enchants || []) put(WEAPON, id, x, 'enchant');
 }
+/** Is this ability one of the raid buffs of other players the sim knows (any rank, raid version, or its exact name)? */
+export function isRaidBuff(id, name) { const x = find(ON_YOU, { id, name }); return !!x && x.kind === 'buff'; }
 /** Every debuff id the sim knows on a boss (for the log's side: which debuffs of others are worth keeping). */
 export const DEBUFF_IDS = new Set(ON_BOSS.ids.keys());
 
@@ -194,11 +210,31 @@ export function buffsFrom(record) {
     if (x.each && dur) out.counts[x.key] = Math.max(1, Math.min(5, Math.round((s * dur) / x.each)));
     if (x.hyjal && !(typeof r.zone === 'string' && r.zone)) out.notes.push(`${x.name} is counted as if the fight was in Mount Hyjal or the Barrow Deeps.`);
   }
+  // Forever logs may hold only the player's own buffs (record.auras.others === false): the raid's buffs are then not seen, which
+  // does not mean they were missing (on the real Hyjal log the Intellect of the gear line matched the sim's with its usual raid
+  // buffs to the point). The sim keeps its usual raid buffs then; what the player had of them is not known.
+  // Only in a raid (more than 5 players): a group of 5 may really have had none. And only the usual ones the report shows
+  // somewhere (auras.inReport: its list of abilities holds them, cast on anybody); the rest stays off.
+  out.othersSeen = auras.others !== false;
+  if (!out.othersSeen && Number(r.size) > 5) {
+    const seen = new Set(list(auras.inReport).map((a) => find(ON_YOU, a)).filter(Boolean)), none = [];
+    for (const x of BUFF_MAP) {
+      if (x.kind !== 'buff' || !x.usual || part.has(x) || x.with) continue;
+      if (seen.has(x)) on.add(x); else none.push(x.name);
+    }
+    out.notes.push('Buffs from other players are not in this log (only your own are): the sim counts the raid buffs this report shows somewhere.');
+    if (none.length) out.notes.push('No sign of these in this report, not counted: ' + none.join(', ') + '.');
+  } else if (!out.othersSeen) out.notes.push('Buffs from other players are not in this log (only your own are): none are counted.');
   for (const x of BUFF_MAP) if (x.with) { const w = BY_KEY.get('buff:' + x.with); if (on.has(w)) on.add(x); else if (part.has(w)) part.set(x, part.get(w)); }
   // flasks and foods come one at a time: changed during the fight, the one that was up longest counts for all of it
   const unite = (test, what) => {
-    const same = [...part].filter(([x]) => test(x)).sort((a, b) => b[1] - a[1]), full = [...on].some(test);
-    if (full) { for (const [x] of same) part.delete(x); return; }
+    const same = [...part].filter(([x]) => test(x)).sort((a, b) => b[1] - a[1]), full = [...on].filter(test).sort((a, b) => (share.get(b) || 0) - (share.get(a) || 0));
+    if (full.length) {
+      for (const [x] of same) part.delete(x);
+      for (const x of full.slice(1)) on.delete(x);
+      if (full.length > 1) out.notes.push(`You had more than one ${what}; the sim counts ${full[0].name}.`);
+      return;
+    }
     if (same.length < 2) return;
     const s = Math.min(1, same.reduce((n, [, v]) => n + v, 0));
     for (const [x] of same.slice(1)) part.delete(x);
@@ -207,6 +243,9 @@ export function buffsFrom(record) {
   };
   unite((x) => FLASKS.has(x.key), 'flask');
   unite((x) => x.food === true, 'food');
+  unite((x) => x.group === 'critElixir', 'crit elixir');
+  unite((x) => x.group === 'blastedLands', 'Blasted Lands consumable');
+  unite((x) => x.group === 'rum', 'Rumsey Rum');
   // one of a kind: the potion and the explosive used most, one food
   for (const g of ['potion', 'explosive']) {
     const same = [...on].filter((x) => x.group === g).sort((a, b) => (times.get(b) || 0) - (times.get(a) || 0));

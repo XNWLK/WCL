@@ -275,18 +275,26 @@ export function strips(o) {
 export function heatTable(o) {
   let max = 0;
   o.cells.forEach(function (r) { (r || []).forEach(function (v) { if (fin(v) && v > max) max = v; }); });
+  // a column is a text, or { name, note, wipe } (a fight: written upwards, so many fit)
   const head = el('tr', null, el('th', { scope: 'col' }, o.corner || ''));
-  o.cols.forEach(function (c, i) { head.append(el('th', { scope: 'col', className: 'num' + (i === o.on ? ' oncol' : '') }, c)); });
+  const colName = function (c) { return typeof c === 'string' ? c : c.name + (c.note ? ', ' + c.note : ''); };
+  o.cols.forEach(function (c, i) { head.append(typeof c === 'string' ? el('th', { scope: 'col', className: 'num' + (i === o.on ? ' oncol' : '') }, c) : colHead(c, i === o.on)); });
   const body = el('tbody');
   o.rows.forEach(function (name, r) {
     const tr = el('tr', null, el('th', { scope: 'row' }, name));
     o.cols.forEach(function (c, k) {
       const v = o.cells[r] ? o.cells[r][k] : null, known = fin(v), level = known && max > 0 && v > 0 ? Math.max(1, Math.min(4, Math.ceil(4 * v / max))) : 0;
       const text = known ? (o.fmt || compact)(v) : '';
-      tr.append(el('td', { className: 'heat h' + level }, known && o.onCell && v > 0
-        ? el('button', { type: 'button', className: 'cellbtn', title: name + ', ' + c + ': ' + text, onclick: function () { o.onCell(r, k); } }, text) : text || '-'));
+      tr.append(el('td', { className: 'heat h' + level + (k === o.on ? ' oncol' : '') }, known && o.onCell && v > 0
+        ? el('button', { type: 'button', className: 'cellbtn', title: name + ', ' + colName(c) + ': ' + text, onclick: function () { o.onCell(r, k); } }, text) : text || '-'));
     });
     body.append(tr);
   });
-  return el('div', { className: 'scroll' }, el('table', { className: 'heatmap' }, el('thead', null, head), body));
+  return el('div', { className: 'scroll' }, el('table', { className: 'heatmap fighttable' }, el('thead', null, head), body));
+}
+
+// Written upwards, so 20 fights fit next to each other.
+export function colHead(c, on) {
+  const label = el('span', { className: 'up' }, el('span', null, c.name), c.note ? el('small', null, ' · ' + c.note) : null);
+  return el('th', { scope: 'col', className: 'num colhead' + (on ? ' oncol' : '') + (c.wipe ? ' wipecol' : ''), title: c.name + (c.note ? ', ' + c.note : '') }, label);
 }

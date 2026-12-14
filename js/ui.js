@@ -56,6 +56,17 @@ export function resultTag(f) {
 
 function seconds(f) { return (f.end - f.start) / 1000; }
 
+// A boss pulled several times: which pull is this one? items: records or fights (name, uid; in the order of the night)
+// -> Map uid -> { n, of }  (of = pulls of that boss in the list)
+export function pullsOf(items) {
+  const count = {}, out = new Map();
+  (items || []).forEach(function (f) { count[f.name] = (count[f.name] || 0) + 1; });
+  const seen = {};
+  (items || []).forEach(function (f) { seen[f.name] = (seen[f.name] || 0) + 1; out.set(f.uid, { n: seen[f.name], of: count[f.name] }); });
+  return out;
+}
+export function pullText(p) { return p && p.of > 1 ? 'pull ' + p.n : ''; }
+
 // --- Report head: title, Warlock picker, fights -----------------------------
 // o: { rep, player, fights (that can be picked), picked:Set of uid, onPlayer(id), onFights([uid]) }
 export function reportHead(o) {
@@ -80,11 +91,28 @@ export function reportHead(o) {
 
   const set = el('fieldset', { className: 'fieldset' }, el('legend', null, 'Boss fights'));
   const chips = el('div', { className: 'chips' }), boxes = [];
+  // A boss pulled several times is one group: its name once, then one chip per pull (a raid night can have 20 and more pulls).
+  const groups = new Map();
+  o.fights.forEach(function (f) { if (!groups.has(f.name)) groups.set(f.name, []); groups.get(f.name).push(f); });
+  const result = function (f) { return f.encounterID > 0 ? (f.kill ? ', kill' : ', wipe') : ''; };
+  const boxOf = new Map();
   o.fights.forEach(function (f) {
     const box = el('input', { type: 'checkbox', value: f.uid, checked: o.picked.has(f.uid) });
-    boxes.push(box);
-    chips.append(el('label', { className: 'chip' }, box, el('span', null, f.name + ' '), el('small', null, clock(seconds(f)) + (f.encounterID > 0 ? (f.kill ? ', kill ' : ', wipe ') : ' ')),
-      f.parentName ? el('small', null, f.parentName) : null));
+    boxes.push(box); boxOf.set(f, box);
+  });
+  groups.forEach(function (list, name) {
+    if (list.length === 1) {
+      const f = list[0];
+      chips.append(el('label', { className: 'chip' }, boxOf.get(f), el('span', null, name + ' '), el('small', null, clock(seconds(f)) + result(f) + ' '),
+        f.parentName ? el('small', null, f.parentName) : null));
+      return;
+    }
+    const group = el('div', { className: 'chipgroup', role: 'group', ariaLabel: name }, el('span', { className: 'chipname', ariaHidden: 'true' }, name));
+    list.forEach(function (f, i) {
+      group.append(el('label', { className: 'chip' + (f.kill ? ' killchip' : '') }, boxOf.get(f), el('span', { className: 'sr' }, name + ', pull ' + (i + 1) + ', '),
+        el('small', null, clock(seconds(f)) + result(f)), f.parentName ? el('small', null, ' ' + f.parentName) : null));
+    });
+    chips.append(group);
   });
   if (!o.fights.length) chips.append(el('p', { className: 'hint' }, 'This Warlock is in none of the boss fights of this report.'));
   set.append(chips);
@@ -115,15 +143,21 @@ export function gameName(game) {
 export function raidView(list, sum, current, onPick) {
   const frag = document.createDocumentFragment();
   const withSim = list.some(function (x) { return x.simState !== 'none'; });
-  const head = el('tr', null, th('Boss'), th('Result'), th('Time', true), th('DPS', true), withSim ? th('Sim', true) : null, withSim ? th('% of sim', true) : null,
-    withSim ? th('Biggest cost') : null);
-  const body = el('tbody');
+  const boss = withSim && list.some(function (x) { return !!x.ev.pctNote && typeof x.ev.bossPct === 'number'; });     // fights with adds: the boss alone as well
+  // On a phone (see the style sheet) the result and the biggest cost move under the boss's name, and the sim's DPS is left out.
+  const wide = function (n) { if (n) n.classList.add('wide'); return n; };
+  const head = el('tr', null, th('Boss'), wide(th('Result')), th('Time', true), th('DPS', true), withSim ? wide(th('Sim', true)) : null, withSim ? th('% of sim', true) : null,
+    boss ? wide(th('Boss alone', true)) : null, withSim ? wide(th('Biggest cost')) : null);
+  const body = el('tbody'), pulls = pullsOf(list.map(function (x) { return x.record; }));
   list.forEach(function (x) {
     const r = x.record, ev = x.ev, top = ev.costs && ev.costs[0];
-    const open = el('button', { type: 'button', className: 'linkish' }, r.name);
-    const tr = el('tr', { className: 'go' + (x === current ? ' on' : '') }, el('th', { scope: 'row' }, open), el('td', null, resultTag(r)),
-      td(clock(r.dur)), td(num(ev.dps)), withSim ? simCell(x, num(ev.simDps)) : null, withSim ? simCell(x, pctText(ev.pct)) : null,
-      withSim ? el('td', null, top ? top.title + ' (about ' + dpsText(top.dps) + ' DPS)' : x.simState === 'wait' ? '' : !ev.judged ? 'Not judged' : ev.dotsJudged ? 'Nothing stands out' : 'DoTs not judged') : null);
+    const open = el('button', { type: 'button', className: 'linkish' }, r.name), pull = pullText(pulls.get(r.uid));
+    const cost = withSim ? top ? top.title + ' (about ' + dpsText(top.dps) + ' DPS)' : x.simState === 'wait' ? '' : !ev.judged ? 'Not judged' : ev.dotsJudged ? 'Nothing stands out' : 'DoTs not judged' : '';
+    const name = el('th', { scope: 'row' }, open, pull ? el('span', { className: 'pull' }, ' ' + pull) : null,
+      el('span', { className: 'ph' }, resultTag(r), boss && x.ev.pctNote ? el('span', { className: 'hint' }, ' ' + pctText(x.ev.bossPct) + ' of the sim on the boss alone') : null, cost ? el('span', { className: 'hint' }, ' ' + cost) : null));
+    const tr = el('tr', { className: 'go' + (x === current ? ' on' : '') }, name, wide(el('td', null, resultTag(r))),
+      td(clock(r.dur)), td(num(ev.dps)), withSim ? wide(simCell(x, num(ev.simDps))) : null, withSim ? simCell(x, pctText(ev.pct)) : null,
+      boss ? wide(simCell(x, ev.pctNote ? pctText(ev.bossPct) : '')) : null, withSim ? wide(el('td', { className: 'cost' }, cost)) : null);
     if (x === current) open.setAttribute('aria-current', 'true');
     tr.addEventListener('click', function () { onPick(x); });      // the button inside bubbles up to here
     body.append(tr);
@@ -135,10 +169,10 @@ export function raidView(list, sum, current, onPick) {
     return w ? sum / w : null;
   };
   const you = mean(function (e) { return e.dps; }), sims = mean(function (e) { return e.simDps; }), ready = list.every(function (x) { return x.simState !== 'wait'; });
-  const foot = el('tfoot', null, el('tr', null, el('th', { scope: 'row' }, 'Average'), el('td'), td(clock(time / list.length)), td(num(you)),
-    withSim ? td(ready ? num(sims) : '…') : null, withSim ? td(ready ? pctText(sum.avgPct) || '-' : '…') : null, withSim ? el('td') : null));
-  frag.append(el('div', { className: 'scroll' }, el('table', null, el('thead', null, head), body, foot)));
-  frag.append(el('p', { className: 'hint' }, 'Click a fight for its details. Averages count longer fights more.' + (withSim && ready && sum.avgOf ? ' The average % of the sim is over the ' + sum.avgOf + '.' : '')));
+  const foot = el('tfoot', null, el('tr', null, el('th', { scope: 'row' }, 'Average'), wide(el('td')), td(clock(time / list.length)), td(num(you)),
+    withSim ? wide(td(ready ? num(sims) : '…')) : null, withSim ? td(ready ? pctText(sum.avgPct) || '-' : '…') : null, boss ? wide(el('td')) : null, withSim ? wide(el('td')) : null));
+  frag.append(el('div', { className: 'scroll' }, el('table', { className: 'raidtable' }, el('thead', null, head), body, foot)));
+  frag.append(el('p', { className: 'hint' }, 'Click a fight for its details. Averages count longer fights more.' + (withSim && ready && sum.avgOf ? ' The average % of the sim is over the ' + sum.avgOf + '.' : '') + (boss ? ' Boss alone: the share of the sim with your damage on the boss only, for fights where a part of it went to adds.' : '')));
   return frag;
 }
 

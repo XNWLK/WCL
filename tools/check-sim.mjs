@@ -56,8 +56,11 @@ const call = (m) => new Promise((done) => { const w = startWorker(); w.on((x) =>
   ok(WL.BUILDS.length === 5 && WL.BUILDS.every((b) => WL.validateBuild(b).length === 0), 'all builds legal');
 }
 
-// ---------- 2. the page's own numbers (180 s +-10%, 1000 fights, Orc) ----------
-const PAGE = { wrack_ds: 944.9, demo_pact_fire: 922.2, demo_pact_succ_sb: 912.9, destro_incin_ds: 866.9, destro_incin_succ: 882.0 };
+// ---------- 2. the page's own numbers (180 s +-5 s, 1000 fights, Orc, the page's gear = Phase 1 BiS) ----------
+// From the sim's own default results (v262, d00e5b2): data/default-results.js, WL.DEFAULT_RESULTS.results, race orc
+// (also WL.DEFAULT_RESULTS.weights[build].w.base where the best race is Orc).
+const PAGE = { wrack_ds: 1040.94, demo_pact_fire: 1039.24, demo_pact_succ_sb: 1055.55, destro_incin_ds: 988.98, destro_incin_succ: 1009.17 };
+const PAGE_GEAR = 'p1Bis';
 for (const b of WL.BUILDS) {
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
   const n = QUICK ? 200 : 1000, r = WL.simulate(b, 'orc', cfg, { iterations: n, log: false });
@@ -68,7 +71,7 @@ for (const b of WL.BUILDS) {
 const SHAPE = ['dps', 'sd', 'sorted', 'dur', 'busy', 'dead', 'petDmg', 'lifeTaps', 'endMana', 'total', 'byKey', 'uptime', 'sample', 'spells', 'gcd', 'minGcd', 'manaPerTap', 'buildKey', 'buildName'];
 for (const b of C.BUILDS) {
   const t0 = performance.now();
-  const m = await call({ type: 'run', id: 7, job: { character: { buildKey: b.key, race: 'orc', gearMode: 'preBis' }, dur: 180, iterations: 250 } });
+  const m = await call({ type: 'run', id: 7, job: { character: { buildKey: b.key, race: 'orc', gearMode: PAGE_GEAR }, dur: 180, iterations: 250 } });
   const ms = performance.now() - t0, s = m.sim;
   ok(m.type === 'done' && m.id === 7, `${b.key}: done`);
   if (!s) { console.log(m); continue; }
@@ -93,7 +96,8 @@ for (const b of C.BUILDS) {
   ok(s.gcd <= 1.5 && s.gcd >= 1 && s.minGcd === 1 && s.manaPerTap > 400 && s.manaPerTap < 1200, `${b.key}: gcd ${s.gcd}, tap ${s.manaPerTap}`);
   // busy and idle are consistent: the engine's idle leaves out latency and the pause after a channel
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
-  cfg.fight.durationVarPct = 0;
+  cfg.fight.durationVarPct = 0; cfg.fight.durationVarSec = 0; cfg.gearMode = PAGE_GEAR;
+  ok(s.gearUsed === PAGE_GEAR, `${b.key}: gear used ${s.gearUsed}`);
   const full = WL.BUILDS.find((x) => x.key === b.key);
   const tr = WL.simulate(full, 'orc', cfg, { iterations: 60, log: false });
   let pause = 0;
@@ -139,18 +143,26 @@ for (const b of C.BUILDS) {
   ok(cust.sim.dps > cust2.sim.dps * 1.1, 'more spell power, more damage');
   const max = await call({ type: 'run', id: 1, job: { character: { buildKey: 'destro_incin_ds', gearMode: 'maxBis' }, dur: 120, iterations: 40 } });
   const pre = await call({ type: 'run', id: 1, job: { character: { buildKey: 'destro_incin_ds', gearMode: 'preBis' }, dur: 120, iterations: 40 } });
-  ok(max.sim.gearUsed === 'maxBis' && max.sim.dps > pre.sim.dps, 'Max Pre-BiS is ahead of Pre-BiS');
-  // gear of a log: the Pre-BiS lists as a log would show them give the sim's own sums, and the same DPS
-  for (const b of WL.BUILDS) {
-    const P = WL.PRE_BIS_GEAR[b.key] || WL.PRE_BIS_GEAR._common;
+  ok(max.sim.gearUsed === 'maxBis' && pre.sim.gearUsed === 'preBis' && max.sim.dps > pre.sim.dps, `Max Pre-BiS is ahead of Pre-BiS (${max.sim.gearUsed} ${max.sim.dps.toFixed(1)} / ${pre.sim.gearUsed} ${pre.sim.dps.toFixed(1)})`);
+  const p1 = await call({ type: 'run', id: 1, job: { character: { buildKey: 'destro_incin_ds', gearMode: 'p1Bis' }, dur: 120, iterations: 40 } });
+  ok(p1.sim.gearUsed === 'p1Bis' && p1.sim.dps > max.sim.dps, `Phase 1 BiS is ahead of Max Pre-BiS (${p1.sim.gearUsed} ${p1.sim.dps.toFixed(1)})`);
+  ok(C.GEAR_MODES.every(([k]) => k === 'log' || k === 'custom' || WL.isGearListMode(k)) && WL.GEAR_LIST_MODES.every((k) => C.GEAR_MODES.some(([x]) => x === k)), 'gear lists = the sim\'s');
+  // gear of a log: the Pre-BiS and Phase 1 BiS lists as a log would show them give the sim's own sums, and the same DPS
+  for (const [mode, LISTS] of [['preBis', WL.PRE_BIS_GEAR], ['p1Bis', WL.P1_BIS_GEAR]]) for (const b of WL.BUILDS) {
+    const P = LISTS[b.key] || LISTS._common;
     const items = Object.keys(P.slots).map((s, i) => ({ slot: i, id: P.slots[s], enchant: (P.enchants[s] && P.enchants[s].id) || 0 }));
     const g = await call({ type: 'gear', id: 9, items });
     const r = g.result, bad2 = C.GEAR_STATS.filter((k) => Math.abs((P.sums[k] || 0) - r.sums[k]) > 0.005);
-    ok(g.type === 'gear' && r.ok && r.known === items.length && !r.unknown.length && !bad2.length, `${b.key}: gear from ids ${bad2.map((k) => k + ' ' + P.sums[k] + '/' + r.sums[k])}`);
+    ok(g.type === 'gear' && r.ok && r.known === items.length && !r.unknown.length && !bad2.length, `${mode} ${b.key}: gear from ids ${bad2.map((k) => k + ' ' + P.sums[k] + '/' + r.sums[k])} ${r.unknown}`);
     const ch = { buildKey: b.key, race: 'orc', dur: 120 };
     const a = await call({ type: 'run', id: 1, job: { character: { ...ch, gearMode: 'log', items }, dur: 120, iterations: 60 } });
-    const c = await call({ type: 'run', id: 1, job: { character: { ...ch, gearMode: 'preBis' }, dur: 120, iterations: 60 } });
-    ok(a.sim.gearUsed === 'log' && near(a.sim.dps, c.sim.dps, 0.5), `${b.key}: same gear by id, same DPS (${a.sim.dps.toFixed(2)} / ${c.sim.dps.toFixed(2)})`);
+    const c = await call({ type: 'run', id: 1, job: { character: { ...ch, gearMode: mode }, dur: 120, iterations: 60 } });
+    ok(a.sim.gearUsed === 'log' && c.sim.gearUsed === mode && near(a.sim.dps, c.sim.dps, 0.5), `${mode} ${b.key}: same gear by id, same DPS (${a.sim.dps.toFixed(2)} / ${c.sim.dps.toFixed(2)})`);
+  }
+  // Hyjal / Barrow Deeps loot (v251+): Webwoven Sash was unknown to the v233 copy (seen in a real Hyjal log)
+  {
+    const g = await call({ type: 'gear', id: 3, items: [{ slot: 5, id: 278659, enchant: 0 }] }), s = g.result.sums;
+    ok(g.result.known === 1 && !g.result.unknown.length && s.sp === 13 && s.hitPct === 1 && s.spi === 24 && s.sta === 16, 'Webwoven Sash (278659) is read ' + JSON.stringify(g.result));
   }
   // as record.js reads a Forever log: the place in the list is the slot, no enchants, an item level
   {
@@ -333,8 +345,8 @@ for (const b of C.BUILDS) {
     [412732, 'Demonic Knowledge'], [425464, 'Demonic Pact'], [1293695, 'Demonic Brand'], [440873, 'Decimation'], [17941, 'Agony'], [18789, 'Burning Wish'], [1323392, 'Revelation'], [1326159, 'Dark Inspiration'],
     [1291101, 'Analyzing Weaknesses'], [20572, 'Blood Fury']].map(([id, n]) => au(id, 1, n)) } });
   const d = buffsFrom(dungeon);
-  ok(d.consumables.join() === 'greaterArcaneElixir,bakedSalmon,buildOil' && d.buffs.length === 0, 'dungeon: ' + d.consumables + ' ' + d.buffs);
-  ok(d.unknown.join() === 'Arcane Elixir,Elixir of the Mongoose,Might of Stormwind' && d.notes.some((n) => n === 'Not in the sim: Arcane Elixir, Elixir of the Mongoose, Might of Stormwind.'), 'dungeon unknown: ' + d.unknown);
+  ok(d.consumables.slice().sort().join() === 'bakedSalmon,buildOil,elixirMongoose,greaterArcaneElixir' && d.buffs.length === 0, 'dungeon: ' + d.consumables + ' ' + d.buffs);   // Mongoose: in the sim since v260
+  ok(d.unknown.join() === 'Arcane Elixir,Might of Stormwind' && d.notes.some((n) => n === 'Not in the sim: Arcane Elixir, Might of Stormwind.'), 'dungeon unknown: ' + d.unknown);
   const g = C.guessCharacter({ ...dungeon, totals: by({ lashOfPain: [9, 900], shadowBolt: [40, 9999] }) });
   ok(g.sacrifice === 'imp' && g.race === 'orc' && g.buildKey === 'demo_pact_succ_sb' && g.sure.build && g.buffMode === 'log', 'who it was: ' + g.sacrifice + ' ' + g.race + ' ' + g.buildKey);
   const only = (...l) => buffsFrom(log({ auras: { known: true, list: l } }));
@@ -392,7 +404,9 @@ for (const b of C.BUILDS) {
     ok(a.notes.some((n) => /Up for a part of the fight: Flask of Supreme Power \(49%\)/.test(n)), 'in part: the note');
     const v = await client.review({ record: flaskRec(0.49), character: chf(0.49), iterations: it });
     ok(near(v.dps, a.dps, 0.01 * a.dps) && near(v.curve.mean[120], v.dps * 120, 0.01 * v.dps * 120) && Object.keys(v.rates).every((k) => !a.byKey[k] || near(v.rates[k].dmg, a.byKey[k].dmg, 0.03 * a.total)) && v.curve.lo.every((q, i) => q <= v.curve.hi[i]), 'in part: the review goes along ' + v.dps);
-    const pv = await client.review({ record: { ...simRecord('demo_pact_succ_sb', 120, 7001).rec, ...(({ auras, bossDebuffs, used, weapon }) => ({ auras, bossDebuffs, used, weapon }))(flaskRec(0.49)) }, character: chf(0.49), iterations: 40 });
+    // the record is a sim fight with the log's buffs (flask on): a fully buffed fight's casts replayed nearly unbuffed would be about +9%
+    // above the sim (v262; +7.5% with v233): 9 Life Taps instead of 17, the casts in their place are played although the mana is short
+    const pv = await client.review({ record: { ...simRecord('demo_pact_succ_sb', 120, 7001, { buffs: C.simCharacter(chf(1)).buffs }).rec, ...(({ auras, bossDebuffs, used, weapon }) => ({ auras, bossDebuffs, used, weapon }))(flaskRec(0.49)) }, character: chf(0.49), iterations: 40 });
     ok(pv.replay.ok && pv.replay.cautions.some((n) => /count by their share/.test(n)) && pv.replay.sorted.length === 20 && pv.replay.noise && near(pv.replay.dps / pv.dps, 1, 0.08), 'in part: the replay goes along ' + pv.replay.reason + ' ' + pv.replay.dps + ' / ' + pv.dps);
     const many = log({ dur: 60, auras: { known: true, list: [au(17628, 0.2), au(23028, 0.6), au(17539, 0.8), au(21564, 0.5)] }, bossDebuffs: { known: true, list: [{ id: 11722, share: 0.5, mine: false, other: true }] } });
     const mc = C.makeCharacter({ buildKey: 'wrack_ds', race: 'orc', gearMode: 'preBis' }, C.guessCharacter(many)), prog = [], m1 = await client.simulate({ record: many, character: mc, iterations: 60 }, (p) => prog.push(p));
@@ -470,7 +484,7 @@ for (const b of C.BUILDS) {
 // A sim fight as a record, the way a perfect log of it would look.
 
 function simRecord(buildKey, dur, i, o = {}) {
-  const x = CTX.ctx.setup({ character: { buildKey, race: o.race || 'orc', gearMode: 'preBis' }, dur, iterations: 1 });
+  const x = CTX.ctx.setup({ character: { buildKey, race: o.race || 'orc', gearMode: 'preBis', ...(o.buffs ? { buffs: o.buffs } : {}) }, dur, iterations: 1 });
   const r = RWL.simulateOnce(x.build, x.race, x.cfg, { stats: x.stats, table: x.table, seed: RWL.fightParams(x.cfg, i).seed, duration: dur, log: true });
   const raw = r.log.filter((e) => e.type === 'cast' && !CTX.ctx.NO_CAST.test(e.spell)), boss = { id: 9, inst: 1, name: 'x', boss: true };
   const cons = Object.fromEntries(RWL.activeConsumables(x.cfg).map((c) => [c.name, c.key])), casts = [], used = [], iv = (r.auras['dot:immolate'] || []).map(([start, end]) => ({ start, end }));
@@ -618,7 +632,10 @@ function simRecord(buildKey, dur, i, o = {}) {
     const key = 'destro_incin_ds', cs = chOf(key), s = simRecord(key, 120, 7060), go = async (o, it = 30) => client.review({ record: { ...s.rec, ...o }, character: cs, iterations: it });
     const on = (f) => s.rec.casts.map((c, i) => (c.target ? { ...c, target: f(c, i) } : c)), two = (i) => ({ id: i ? 10 : 9, inst: 1, name: 'y', boss: true }), whole = (await go({})).replay;
     const half = await go({ casts: on((c, i) => two(i % 2)), bosses: [{ id: 9 }, { id: 10 }] });
-    ok(!half.replay.ok && /on other enemies/.test(half.replay.reason) && half.replay.noise === null && half.curve.mean[120] > 0 && half.dps > 0, 'two bosses: no replay, the rest is there');
+    // since the raid round: casts on another enemy keep their time but deal nothing; refused only below 40% on the main target
+    ok(half.replay.ok && half.replay.left && half.replay.left.casts > 0 && half.replay.dps < 0.8 * whole.dps && half.curve.mean[120] > 0 && half.dps > 0, 'two bosses 50/50: played on the main boss alone ' + half.replay.reason + ' ' + half.replay.dps + ' / ' + whole.dps);
+    const third = await go({ casts: on((c, i) => ({ id: 9 + (i % 3), inst: 1, name: 'z', boss: true })), bosses: [{ id: 9 }, { id: 10 }, { id: 11 }] });
+    ok(!third.replay.ok && /on other enemies/.test(third.replay.reason) && third.replay.noise === null && third.curve.mean[120] > 0 && third.dps > 0, 'three bosses, a third each: no replay, the rest is there ' + third.replay.reason);
     const few = (await go({ casts: on((c, i) => two(i % 25 === 0 ? 1 : 0)) })).replay;
     ok(few.ok || /other enemies|could not be played/.test(few.reason), 'a few casts on a second boss: ' + few.reason);
     const add = (n) => ({ id: 20, inst: n, name: 'add', boss: false }), many = await go({ casts: on((c, i) => add(i % 5)), bosses: [] });
@@ -652,7 +669,13 @@ function simRecord(buildKey, dur, i, o = {}) {
   await refused('another demon', { ...s.rec, pets: [{ id: 5, kind: 'imp' }], totals: { ...s.rec.totals, byKey: by({ firebolt: [9, 900] }).byKey } }, /You had the Imp out, the sim has the Succubus/);
   await refused('demon against none', s.rec, /plays without a demon/, chOf('destro_incin_ds'));
   await refused('another build', s.rec, /talents that the sim's character does not have/, chOf('demo_pact_succ_sb'));
-  await refused('two targets', { ...s.rec, casts: s.rec.casts.map((c, i) => (c.target && i % 3 === 0 ? { ...c, target: { id: 10, inst: 1 } } : c)) }, /on other enemies/);
+  // a third of the casts on another enemy: played on the main one; but an Immolate moved away leaves a Conflagrate without one there
+  await refused('two targets, Immolates moved too', { ...s.rec, casts: s.rec.casts.map((c, i) => (c.target && i % 3 === 0 ? { ...c, target: { id: 10, inst: 1 } } : c)) }, /Conflagrate without Immolate/);
+  {
+    const moved = s.rec.casts.map((c, i) => (c.target && i % 3 === 0 && c.key !== 'immolate' && c.key !== 'conflagrate' ? { ...c, target: { id: 10, inst: 1 } } : c)), q = await go({ ...s.rec, casts: moved });
+    ok(q.ok && q.left.casts === moved.filter((c) => c.target && c.target.id === 10).length && q.left.seconds > 0, 'two targets, a third elsewhere: played ' + q.reason + ' ' + JSON.stringify(q.left));
+  }
+  await refused('three targets', { ...s.rec, casts: s.rec.casts.map((c, i) => (c.target ? { ...c, target: { id: 9 + (i % 3), inst: 1 } } : c)) }, /on other enemies/);
   await refused('sacrifice', { ...s.rec, combatant: { gear: [], talents: null, stats: {}, auras: [{ id: 18789, name: 'Burning Wish' }] } }, /sacrificed the Imp/);
   await refused('Conflagrate without Immolate', { ...s.rec, casts: s.rec.casts.filter((c) => c.key !== 'immolate') }, /Conflagrate without Immolate/);
   ok((await go({ ...s.rec, casts: s.rec.casts.filter((c) => c.key !== 'immolate' && c.key !== 'conflagrate') })).ok, 'neither of them: played');

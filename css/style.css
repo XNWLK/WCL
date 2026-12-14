@@ -147,14 +147,15 @@ label { font-size: 13px; color: var(--muted); }
 .tag.guess { color: var(--warn); }
 .tag.edit { color: var(--fel); }
 
-/* Tables: wide ones scroll inside their own box */
+/* Tables: as wide as their content (not wider than the panel, not narrower than a readable minimum); wide ones scroll inside their own box */
 .scroll { overflow-x: auto; max-width: 100%; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+table { width: auto; min-width: min(100%, 40rem); border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: normal; }
 th { font: 600 12px var(--body); color: var(--muted); text-align: left; white-space: nowrap; }
 th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 tbody th { font: inherit; color: var(--text); white-space: normal; min-width: 130px; }
 tr:last-child > * { border-bottom: 0; }
-.num { text-align: right; white-space: nowrap; }
+.num { text-align: right; white-space: nowrap; padding-left: 16px; }
+.fighttable td.num, .heatmap td.heat { padding-left: 4px; }
 .num:last-child { padding-right: 0; }
 .num + :not(.num) { padding-left: 12px; }
 tfoot th, tfoot td { border-top: 2px solid var(--line); border-bottom: 0; font-weight: 600; color: var(--text); }
@@ -201,6 +202,21 @@ td.warn, .warntext { color: var(--warn); font-weight: 600; }
 .tab:focus-visible { outline-offset: -3px; }
 [role="tabpanel"]:focus-visible { outline-offset: 3px; }
 #raid .tabs { margin-top: -4px; }
+#raid { container: raid / inline-size; }
+.raidtable .pull { color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
+.raidtable .ph { display: none; }
+.raidtable td.cost { min-width: 14rem; }
+@container raid (max-width: 620px) {
+  .raidtable .wide { display: none; }
+  .raidtable .ph { display: block; margin-top: 3px; font-size: 13px; font-weight: 400; }
+  .raidtable .ph .hint { display: block; margin-top: 2px; }
+  .raidtable tbody th { min-width: 0; }
+}
+.focus + .hint { margin-top: 14px; }
+.chipgroup { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; padding: 3px 3px 3px 11px; border: 1px solid var(--line); border-radius: 21px; }
+.chipname { font-size: 13px; }
+.chipgroup .chip { padding: 4px 9px; gap: 6px; }
+.chipgroup .chip small { color: var(--text); }
 .copied { margin-top: 8px; }
 .copied:empty { display: none; }
 .copied textarea { display: block; width: 100%; margin-top: 6px; font: 13px/1.45 ui-monospace, Consolas, monospace; }
@@ -289,16 +305,26 @@ td.best { font-weight: 700; }
 .stripplot .c-support { fill: var(--c-support); }
 .stripplot .c-other { fill: var(--c-other); }
 .heatmap th[scope="row"], .heatmap td.heat { border-bottom: 0; vertical-align: middle; }
-.heatmap td.heat { padding: 2px; text-align: right; min-width: 64px; }
+.heatmap td.heat { padding: 2px; text-align: right; min-width: 46px; }
 .heatmap td.heat, .heatmap .cellbtn { font-variant-numeric: tabular-nums; }
 .heatmap td.h0 { color: var(--muted); padding: 2px 10px; }
 .heatmap thead th { padding-right: 10px; }
-.heatmap .cellbtn { width: 100%; min-height: 32px; padding: 2px 8px; border: 0; border-radius: 5px; text-align: right; font-weight: 600; }
+.heatmap .cellbtn { width: 100%; min-height: 32px; padding: 2px 6px; border: 0; border-radius: 5px; text-align: right; font-weight: 600; }
 .h1 .cellbtn { background: var(--h1); color: var(--h1-ink); }
 .h2 .cellbtn { background: var(--h2); color: var(--h2-ink); }
 .h3 .cellbtn { background: var(--h3); color: var(--h3-ink); }
 .h4 .cellbtn { background: var(--h4); color: var(--h4-ink); }
-.heatmap .oncol { color: var(--gold); }
+.heatmap th.oncol { color: var(--gold); }
+.heatmap td.oncol { background: var(--fel-soft); }
+/* Many fights side by side (heat map, scores): the fights' names written upwards, the first column stays in sight */
+.fighttable th.colhead { vertical-align: bottom; text-align: left; padding: 0 3px 6px; white-space: nowrap; }
+.fighttable thead th { vertical-align: bottom; }
+.fighttable .up { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); max-height: 240px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 1.2; }
+.fighttable .up small { font-weight: 400; }
+.fighttable th.wipecol .up { color: var(--muted); }
+.fighttable th.wipecol .up small { color: var(--bad); }
+.fighttable tbody th[scope="row"], .fighttable thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--frame); min-width: 120px; max-width: 200px; }
+.fighttable td.num { min-width: 34px; }
 
 /* Timeline */
 .moments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 8px; padding: 7px 10px; border: 1px solid var(--gold); border-radius: 8px; font-size: 14px; }
@@ -320,7 +346,10 @@ td.best { font-weight: 700; }
 .legend svg { width: 16px; height: 12px; flex: none; }
 .tl { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); overflow: hidden; }
 .tl-names { border-right: 1px solid var(--line); max-width: 150px; }
+@media (min-width: 1100px) { .tl-names { max-width: 210px; } }
 .tl-names div { display: flex; align-items: center; padding: 0 8px; font-size: 12px; line-height: 1.15; color: var(--muted); overflow: hidden; }
+.tl-names div.head { align-items: flex-end; font-size: 11px; font-weight: 600; color: var(--gold-dim); }
+.tl .rule.head { stroke: var(--muted); opacity: .55; }
 .tl-names span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
 .tl-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
 .tl-scroll:focus-visible { outline-offset: -2px; }
@@ -401,6 +430,11 @@ footer a:hover { color: var(--gold); }
   .linkrow button { width: 100%; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tl-names { max-width: 100px; }
+  /* a wide table keeps its first column in sight while it scrolls */
+  .scroll tbody th[scope="row"], .scroll thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--frame); }
+  .scroll tr.on > th[scope="row"], .scroll tr.go:hover > th[scope="row"] { background: var(--fel-soft); }
+  tbody th { min-width: 108px; }
+  .num { padding-left: 10px; }
   .tl-names div { padding: 0 6px; font-size: 11px; }
   input, select { font-size: 16px; }   /* smaller text makes phones zoom in */
 }
@@ -420,3 +454,10 @@ footer a:hover { color: var(--gold); }
 .xnrt-copied { font-size: 13px; color: var(--good); }
 .xnrt-how { margin: 10px 0 0; font-size: 14px; }
 .xnrt-out .notice { margin: 10px 0 0; }
+
+/* Raid round: fights with adds, the time DoTs are judged in */
+.addsnote { margin-top: 10px; }
+.addsnote:empty { display: none; }
+.stripplot .judged, .legend .judged { fill: var(--muted); opacity: .45; }
+.dotwhy { margin-bottom: 10px; }
+.panel .scroll + .hint, .panel .scroll + p { margin-top: 10px; }

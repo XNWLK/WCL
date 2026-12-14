@@ -4,7 +4,7 @@ import { el, clock, num, spellName } from './ui.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const GAP_MIN = 0.5;          // seconds without a cast before a gap is marked
-const LANE = 34, SMALL = 18, MANA = 56, RULER = 22, GAP = 6;
+const LANE = 34, SMALL = 18, HEAD = 14, MANA = 56, RULER = 22, GAP = 6;
 let serial = 0;
 
 function s(tag, attrs, parent) {
@@ -92,15 +92,36 @@ function debuffLanes(record, spells, A) {
   const lost = {};
   ((A && A.dots) || []).forEach(function (d) { lost[d.key] = (d.applications || []).filter(function (a) { return a.lostTicks > 0; }); });
   const all = (record.debuffs || []).filter(function (d) { return d.intervals && d.intervals.length; });
-  const many = {};
-  all.forEach(function (d) { many[d.key || d.name] = (many[d.key || d.name] || 0) + 1; });
   const total = function (d) { return d.intervals.reduce(function (a, i) { return a + Math.max(0, i.end - i.start); }, 0); };
-  const list = all.slice().sort(function (a, b) { return total(b) - total(a); });
-  const shown = list.slice(0, 14);                       // adds can make very many; the longest ones are drawn
-  const lanes = shown.map(function (d) {
-    const name = spellName(d.key, d.name, spells), target = d.target && d.target.name ? d.target.name : '';
-    const label = many[d.key || d.name] > 1 && target ? name + ' (' + target + ')' : name;
-    return { name: label, h: SMALL, kind: 'debuff', items: d.intervals.map(function (i) {
+  // One group per enemy (bosses first, then the adds you kept DoTs on longest), each under its own name when there are several.
+  const groups = new Map();
+  all.forEach(function (d) {
+    const t = d.target || {}, k = (t.id == null ? '?' : t.id) + '.' + (t.inst || 1);
+    if (!groups.has(k)) groups.set(k, { target: t, list: [], sum: 0, first: Infinity });
+    const g = groups.get(k);
+    g.list.push(d); g.sum += total(d); g.first = Math.min(g.first, d.intervals[0].start);
+  });
+  const order = Array.from(groups.values()).sort(function (a, b) { return (b.target.boss ? 1 : 0) - (a.target.boss ? 1 : 0) || b.sum - a.sum; });
+  const same = {};                                       // enemies of the same name are numbered in the order they were first hit
+  Array.from(groups.values()).sort(function (a, b) { return a.first - b.first; }).forEach(function (g) {
+    const n = g.target.name || 'Unknown enemy';
+    same[n] = (same[n] || 0) + 1;
+    g.label = n + (same[n] > 1 || order.some(function (o) { return o !== g && o.target.name === g.target.name; }) ? ' ' + same[n] : '');
+  });
+  const heads = order.length > 1, lanes = [];
+  let drawn = 0;                                         // adds can make very many; the longest ones are drawn
+  order.forEach(function (g) {
+    if (drawn >= 14) return;
+    const take = g.list.slice().sort(function (a, b) { return total(b) - total(a); }).slice(0, 14 - drawn);
+    drawn += take.length;
+    if (heads) lanes.push({ name: 'On ' + g.label, label: g.label, h: HEAD, kind: 'head', boss: !!g.target.boss, items: [] });
+    take.forEach(function (d) { lanes.push(debuffLane(d, g.label)); });
+  });
+  return { lanes: lanes, more: all.length - drawn };
+
+  function debuffLane(d, who) {
+    const name = spellName(d.key, d.name, spells), target = d.target && d.target.name ? who : '';
+    return { name: target ? name + ' on ' + target : name, label: name, h: SMALL, kind: 'debuff', items: d.intervals.map(function (i) {
       const lines = [{ text: 'Up for ' + sec(i.end - i.start) }], again = Math.max(0, (i.applied || []).length - 1);
       if (again) lines.push({ text: 'Cast again ' + again + (again === 1 ? ' time' : ' times') + ' while up' });
       if (target) lines.push({ text: 'On ' + target });
@@ -108,8 +129,7 @@ function debuffLanes(record, spells, A) {
       if (bad.length) lines.push({ text: bad.length + ' of them too early, ticks lost', warn: true });
       return { t: i.start, end: i.end, cls: groupOf(d.key, spells), title: name, lines: lines, applied: i.applied || [], lost: bad.map(function (a) { return a.t; }) };
     }) };
-  });
-  return { lanes: lanes, more: list.length - shown.length };
+  }
 }
 
 function simLane(sim, spells) {
@@ -210,7 +230,7 @@ export function makeTimeline(o) {
       s('rect', { x: x(d.t), y: RULER, width: Math.max(2, x(until) - x(d.t)), height: height - RULER, class: 'deadmark' }, svg);
     });
     lanes.forEach(function (l, i) {
-      if (i) s('line', { x1: 0, x2: width, y1: l.y - GAP / 2, y2: l.y - GAP / 2, class: 'rule' }, svg);
+      if (i) s('line', { x1: 0, x2: width, y1: l.y - GAP / 2, y2: l.y - GAP / 2, class: l.kind === 'head' ? 'rule head' : 'rule' }, svg);
       if (l.kind === 'line') drawLine(svg, l); else l.items.forEach(function (it) { drawItem(svg, l, it); });
     });
     (found.times || []).forEach(function (t, i) {
@@ -224,7 +244,7 @@ export function makeTimeline(o) {
     names.textContent = '';
     const space = el('div'); space.style.height = RULER - GAP / 2 + 'px'; names.append(space);
     lanes.forEach(function (l) {
-      const n = el('div', { title: l.name }, el('span', null, l.name));
+      const n = el('div', { title: l.name, className: l.kind === 'head' ? 'head' : null }, el('span', null, l.label || l.name));
       n.style.height = l.h + GAP + 'px';
       names.append(n);
     });
@@ -382,7 +402,10 @@ export function makeTimeline(o) {
     else if (e.key === 'End') i = lanes[lane].items.length - 1;
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const t = sel && lanes[lane].items[i] ? lanes[lane].items[i].t : 0;
-      lane = Math.max(0, Math.min(lanes.length - 1, lane + (e.key === 'ArrowDown' ? 1 : -1)));
+      const by = e.key === 'ArrowDown' ? 1 : -1;
+      let to = lane + by;
+      while (to >= 0 && to < lanes.length && !lanes[to].items.length) to += by;     // an enemy's name row holds no marks
+      if (to >= 0 && to < lanes.length) lane = to;
       i = closest(lanes[lane], t);
     } else return;
     e.preventDefault();

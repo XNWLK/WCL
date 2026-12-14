@@ -28,6 +28,8 @@ const TIMES = { immolate: [15, 3], corruption: [18, 3], siphonLife: [30, 3], ban
 const COOLDOWNS = ['conflagrate', 'shadowburn', 'soulFire', 'baneOfDoom', 'deathCoil', 'amplifyCurse'];
 const RACIALS = { bloodFury: 120, berserking: 180, eureka: 120 };
 const ITEM_CD = 120;                // potions and runes
+const LATE = 3;                     // a first cast this late is a point of its own (as in evaluate.js)
+const AMPLIFY = 2.5;                // a Bane cast this soon after Amplify Curse was cast for it
 
 // ---------------------------------------------------------------------------------------------------------------------
 // small helpers
@@ -78,6 +80,7 @@ function without(a, b) {
   }
   return out;
 }
+function within(a, b) { return without(a, without([[-1e9, 1e9]], b)); }
 function median(sorted) { return quantile(sorted, 0.5); }
 function quantile(sorted, q) { return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1) + 0.5))] : 0; }
 // The n biggest of a list, back in the order of time.
@@ -198,6 +201,8 @@ function read(record, sim, SPELLS) {
   L.busySec = total(L.busy);
   L.rate = L.noCasts || !(L.busySec > 1) || !(L.own > 0) ? 0 : L.own / Math.max(L.busySec, 0.1 * L.alive);   // what a second of your casting did
   L.pauses = L.noCasts ? [] : without(without([[0, T]], L.busy), L.dead);
+  const firstBar = L.bars[0];
+  L.late = !L.noCasts && firstBar && firstBar.a >= LATE && !L.dead.some(d => d[0] <= firstBar.a) ? Math.min(T, firstBar.a) : 0;
   L.idle = total(L.pauses);
   L.simIdle = sim ? Math.max(0, sim.dur - num(sim.busy, sim.dur)) * L.scale * L.part : null;
 
@@ -256,9 +261,14 @@ function readOpener(L) {
 // ---------------------------------------------------------------------------------------------------------------------
 // DoTs and curses
 // ---------------------------------------------------------------------------------------------------------------------
-function readDots(L) {
-  const T = L.T, sim = L.sim, onBoss = new Map(), puts = new Map(), bossName = new Map();
-  const conflag = L.done.filter(c => c.key === 'conflagrate').map(c => c.t);
+function readDots(L, ev) {
+  const T = L.T, sim = L.sim, onBoss = new Map(), puts = new Map(), bossName = new Map(), perBoss = new Map();
+  const conflag = L.done.filter(c => c.key === 'conflagrate').map(c => c.t), amps = L.done.filter(c => c.key === 'amplifyCurse').map(c => c.t);
+  // a DoT put on again without a cast of yours (a boss that renews debuffs) is nobody's recast (as in evaluate.js)
+  const castAt = (k, t) => !L.count(k) || L.done.some(c => c.key === k && num(c.end, c.t) >= t - 0.7 && c.t <= t + 0.3);
+  // the time DoTs are judged in (evaluate.js): gaps outside it are not shown
+  const dw = obj(ev && ev.dotWindow), win = dw.full === false && Array.isArray(dw.spans) ? merge(dw.spans.filter(x => Array.isArray(x)), 0, T) : null;
+  L.win = win;
   for (const d of arr(L.record.debuffs)) {
     if (!d || typeof d.key !== 'string' || !Array.isArray(d.intervals)) continue;
     const curse = d.key === COE || CURSES.indexOf(d.key) >= 0;
@@ -266,6 +276,7 @@ function readDots(L) {
     const ivs = d.intervals.filter(iv => iv && isNum(iv.start)).map(iv => ({ start: iv.start, end: isNum(iv.end) ? iv.end : T, applied: arr(iv.applied).filter(isNum).sort((a, b) => a - b) })).sort((a, b) => a.start - b.start);
     if (!L.boss(d.target)) continue;                        // the table is about the boss; adds are only counted (castsAdds)
     { const l = onBoss.get(d.key) || []; ivs.forEach(iv => l.push([iv.start, iv.end])); onBoss.set(d.key, l); if (!bossName.has(d.key)) bossName.set(d.key, plainName(d.name)); }
+    { const m = perBoss.get(d.key) || new Map(), who = plainName(d.target.name, 'Boss'), l = m.get(who) || []; ivs.forEach(iv => l.push([iv.start, iv.end])); m.set(who, l); perBoss.set(d.key, m); }
     const list = [], f = L.info(d.key, d.id);
     ivs.forEach((iv, i) => {
       const at = iv.applied.slice();
@@ -279,13 +290,14 @@ function readDots(L) {
         const prev = list[list.length - 1];
         if (prev && t - prev.t < 0.3) return;
         const gap = j === 0 && i > 0 ? iv.start - ivs[i - 1].end : 0;
-        list.push({ t: from, known, fresh: j === 0 && (i === 0 || gap > 0.15), before: j === 0 && i > 0 ? ivs[i - 1].end : null });
+        list.push({ t: from, known, fresh: j === 0 && (i === 0 || gap > 0.15), before: j === 0 && i > 0 ? ivs[i - 1].end : null, cast: castAt(d.key, t) });
       });
     });
     const ticked = L.dmg.filter(x => x.key === d.key && x.tick && place(x.target) === place(d.target)).map(x => x.t);
     const rows = list.map((q, i) => {
       const p = list[i - 1], row = { t: q.t, left: 0, lostTicks: 0 };
-      if (!p || q.fresh || !p.known || curse || !(f.every > 0) || !(f.ticks > 0) || L.noCasts) return row;
+      if (!p || q.fresh || !p.known || !q.cast || curse || !(f.every > 0) || !(f.ticks > 0) || L.noCasts) return row;
+      if (BANES.indexOf(d.key) >= 0 && q.t - p.t < f.duration && amps.some(t => t >= q.t - AMPLIFY && t <= q.t + 0.1)) { row.amplified = true; return row; }   // cast again for Amplify Curse
       if (d.key === 'immolate' && q.before !== null && conflag.some(t => Math.abs(t - q.before) < 0.5)) return row;   // Conflagrate took it
       const ran = q.t - p.t;
       if (!(ran > 0) || ran >= f.duration) return row;
@@ -336,6 +348,7 @@ function readDots(L) {
       gaps = without(without([[0, T]], merge([].concat(...(bane ? BANES : [k]).map(up)), 0, T)), L.dead)
         .filter(g => g[1] - g[0] >= GAP && !(g[1] > T - 0.05 && g[0] > 0 && g[1] - g[0] < 0.6 * Math.min(60, f.duration || 10)))   // not worth a new cast at the end
         .filter(g => !(g[0] === 0 && g[1] < 5 && you > 0))
+        .map(g => (win ? within([g], win) : [g])).reduce((a, b) => a.concat(b), []).filter(g => g[1] - g[0] >= GAP)
         .map(g => ({ from: g[0], to: g[1], by: k === 'immolate' && conflag.some(t => Math.abs(t - g[0]) < 0.5) ? 'conflagrate' : (L.failed.get(k) || []).some(t => t > g[0] - 0.5 && t < g[1]) ? 'resist' : null }));
       gaps = biggest(gaps, MAX.gaps, g => g.to - g.from, g => g.from);
     }
@@ -343,6 +356,9 @@ function readDots(L) {
     rows.push({ key: k, name: L.forever ? L.name(k) : bossName.get(k) || L.name(k), uptime: T > 0 ? you / T : 0, simUptime: theirs === null ? null : T > 0 ? theirs / T : 0, first: all.length ? all[0].t : null,
       applications: L.noCasts ? [] : keepApplications(all), intervals: biggest(up(k), MAX.intervals, iv => iv[1] - iv[0], iv => iv[0]).map(iv => ({ start: iv[0], end: iv[1] })), gaps, lostTicks: lost, resists: failed,
       casts: L.noCasts ? null : L.done.filter(c => c.key === k && (!c.target || L.boss(c.target))).length, castsAdds: L.noCasts ? null : L.done.filter(c => c.key === k && c.target && !L.boss(c.target)).length, curse: !L.isDot(k),
+      judgedUptime: win ? (total(without(win, L.dead)) > 0 ? clamp(total(within(merge([].concat(...(bane ? BANES : [k]).map(up)), 0, T), win)) / total(without(win, L.dead)), 0, 1) : null) : null,
+      amplified: all.filter(a => a.amplified).length,
+      bosses: perBoss.has(k) && perBoss.get(k).size > 1 ? Array.from(perBoss.get(k)).map(([name, l]) => ({ name, uptime: T > 0 ? total(merge(l, 0, T)) / T : 0 })).sort((a, b) => b.uptime - a.uptime).slice(0, 6) : null,
       note: bane && banes.length > 1 ? 'A Bane takes the place of the other one, so the two count together.' : null });
   }
   return rows.sort((a, b) => Math.max(num(b.simUptime), b.uptime) - Math.max(num(a.simUptime), a.uptime) || (a.key < b.key ? -1 : 1)).slice(0, 12);
@@ -578,7 +594,8 @@ function tally(L) {
   for (const b of L.bars) if (!b.stopped && typeof b.c.key === 'string') get(b.c.key).seconds += Math.max(0, b.b - b.a);
   return map;
 }
-function readSpells(L, review, map) {
+function readSpells(L, review, map, ev) {
+  const per = new Map(arr(ev && ev.spells).map(x => [x.key, x]));
   const rates = obj(review && review.rates), rows = [];
   map.forEach(x => {
     const r = obj(own(rates, x.key)), s = obj(own(obj(L.sim && L.sim.spells), x.key));
@@ -590,7 +607,9 @@ function readSpells(L, review, map) {
       missPct: attempts > 0 ? 100 * x.misses / attempts : null, simMiss: isNum(r.missPct) ? r.missPct : null,
       avgHit: direct ? x.hitDmg / x.hits : null, simAvgHit: num(r.avgHit) > 0 ? r.avgHit : null,
       avgTick: x.ticks ? x.tickDmg / x.ticks : null, simAvgTick: num(r.avgTick) > 0 ? r.avgTick : num(s.tickDmg) > 0 && num(s.ticks) > 0 ? s.tickDmg : null,
-      perCastSecond: x.seconds > 0.5 && x.dmg > 0 ? x.dmg / x.seconds : null, share: L.total > 0 ? x.dmg / L.total : 0, dmg: x.dmg });
+      perCastSecond: x.seconds > 0.5 && x.dmg > 0 ? x.dmg / x.seconds : null, share: L.total > 0 ? x.dmg / L.total : 0, dmg: x.dmg,
+      perCast: isNum(obj(per.get(x.key)).perCast) ? per.get(x.key).perCast : null, simPerCast: isNum(obj(per.get(x.key)).simPerCast) ? per.get(x.key).simPerCast : null,
+      ticksPerCast: isNum(obj(per.get(x.key)).ticksPerCast) ? per.get(x.key).ticksPerCast : null, simTicksPerCast: isNum(obj(per.get(x.key)).simTicksPerCast) ? per.get(x.key).simTicksPerCast : null });
   });
   return rows.sort((a, b) => b.dmg - a.dmg || num(b.casts) - num(a.casts) || (a.key < b.key ? -1 : 1)).slice(0, MAX.rows);
 }
@@ -629,26 +648,31 @@ function readSplit(L, review, why, ev) {
   if (!rep) { why.split = 'Your own casts have not been played by the sim yet.'; return null; }
   if (rep.ok !== true || !(num(rep.dps) > 0)) { why.split = plainText(rep.reason, 200) || 'Your casts could not be played by the sim.'; return null; }
   if (L.T < SHORT) { why.split = TOO_SHORT; return null; }
-  const you = L.dps, luck = you - rep.dps, play = L.sim.dps - rep.dps, noise = obj(rep.noise), luckSd = num(noise.luckSd) > 0 ? noise.luckSd : num(rep.sd) > 0 ? rep.sd : null, playSd = num(noise.playSd) > 0 ? noise.playSd : null;
+  // the replay played one target of several (adds): you are your damage on that target alone, and the time on the others sits in "play"
+  const left = obj(rep.left), one = isNum(rep.youBossDps) && rep.youBossDps >= 0 && (num(left.casts) > 0 || num(left.seconds) > 0);
+  const where = one ? plainName(obj(rep.target).name, 'the main target') : null, away = one ? num(left.seconds) : 0;
+  const you = one ? rep.youBossDps : L.dps, luck = you - rep.dps, play = L.sim.dps - rep.dps, noise = obj(rep.noise), luckSd = num(noise.luckSd) > 0 ? noise.luckSd : num(rep.sd) > 0 ? rep.sd : null, playSd = num(noise.playSd) > 0 ? noise.playSd : null;
   // what else the difference is made of: then it is neither called luck nor play
   const reasons = arr(Array.isArray(rep.cautions) ? rep.cautions : rep.notes).map(t => plainText(t, 200)).filter(Boolean).slice(0, 6), speed = num(rep.castSpeed, 1);
   if (speed > 0 && Math.abs(speed - 1) > 0.04 && !reasons.some(t => /(faster|slower) than the sim/i.test(t))) reasons.unshift('Your casts were ' + Math.round(100 * Math.abs(1 / speed - 1)) + '% ' + (speed < 1 ? 'faster' : 'slower') + ' than the sim\'s, so it does not have your haste right.');
-  if (L.total > 0 && L.bossDmg < 0.95 * L.total) reasons.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds; here it counts like damage on the boss.');
-  const brief = L.T < 60, judgedLuck = luckSd !== null && !reasons.length && !brief, judgedPlay = playSd !== null && !reasons.length && !brief;
+  if (!one && L.total > 0 && L.bossDmg < 0.95 * L.total) reasons.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds; here it counts like damage on the boss.');
+  const brief = L.T < 60, judgedLuck = luckSd !== null && !reasons.length && !brief, judgedPlay = playSd !== null && !reasons.length && !brief && !(away >= 5);
   const luckIn = luckSd !== null && Math.abs(luck) <= 2 * luckSd, playIn = playSd !== null && Math.abs(play) <= 2 * playSd;
-  let text = 'Your own casts with average luck: ' + whole(rep.dps) + ' DPS. ';
+  let text = (one ? 'On ' + where + ' alone you did ' + whole(you) + ' DPS; your own casts on it with average luck: ' : 'Your own casts with average luck: ') + whole(rep.dps) + ' DPS. ';
   const gotText = 'You got ' + whole(Math.abs(luck)) + ' ' + (luck > 0 ? 'more' : 'less');
   text += Math.abs(luck) < 1 ? 'You got about that. ' : luckIn ? gotText + ', within normal luck' + (reasons.length ? ' (but see below). ' : '. ')
     : gotText + (reasons.length ? ', and that is not only luck (see below). ' : luckSd === null || brief ? ': luck and what the sim cannot know. ' : ', more than luck usually does (buffs that came and went count here too). ');
   text += playIn ? 'No clear difference between your casts and the sim\'s: ' + whole(Math.abs(play)) + ' DPS is within what it varies by itself' + (reasons.length ? ' (but see below). ' : '. ')
     : Math.abs(play) < 1 ? 'The sim\'s casts do about the same. '
     : (play > 0 ? 'The sim\'s casts do ' + whole(play) + ' more than yours' : 'Your casts did ' + whole(-play) + ' more than the sim\'s') +
-      (reasons.length ? ', and that is not only what you cast (see below). ' : playSd === null ? '; how much that says is not known (procs and misses are in it too). ' : ': what was cast and when, with your procs and misses in it. ');
+      (reasons.length ? ', and that is not only what you cast (see below). ' : away >= 5 ? ' (it stays on one target all the time). ' : playSd === null ? '; how much that says is not known (procs and misses are in it too). ' : ': what was cast and when, with your procs and misses in it. ');
+  if (one && away >= 1) text += 'The ' + sec(away) + ' you spent on other enemies is in the difference to the sim: no mistake when they had to die. ';
   if (num(rep.petAway) >= 6 && num(L.sim.petDmg) > 0 && !reasons.some(t => /demon did nothing/i.test(t))) text += 'The time your demon stood still (' + sec(rep.petAway) + ') is in it. ';
   if (brief) text += 'A fight this short says little. ';
-  if (num(rep.skipped) > 0) text += count(Math.round(rep.skipped), 'cast', 'casts') + ' could not be played. ';
+  const unplayed = Math.round(num(rep.skipped) - (one ? num(left.casts) : 0));
+  if (unplayed > 0) text += count(unplayed, 'cast', 'casts') + ' could not be played. ';
   text = cut(text + 'Estimates.', 460);
-  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, luckSd, playSd, luckClear: judgedLuck ? !luckIn : null, playClear: judgedPlay ? !playIn : null, reasons: reasons.map(t => cut(t, 220)), text };
+  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, luckSd, playSd, target: where, away: one ? away : null, luckClear: judgedLuck ? !luckIn : null, playClear: judgedPlay ? !playIn : null, reasons: reasons.map(t => cut(t, 220)), text };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -672,17 +696,18 @@ function readScores(L, A, ev) {
   else if (!judged) add('dots', 'DoTs', null, 'Your DoTs are not judged in this fight (several bosses, adds or no DoT lines).');
   else {
     let have = 0, could = 0;
+    const win = L.win || [[0, T]], winAlive = total(without(win, L.dead));      // the time judged (evaluate.js)
     const groups = [BANES].concat(DOTS.map(k => [k]), A.dots.filter(d => !d.curse && BANES.indexOf(d.key) < 0 && DOTS.indexOf(d.key) < 0).map(d => [d.key]));
     for (const g of groups) {
-      const theirs = Math.min(T, sum(g, k => num(simUp(sim, k))) * L.scale) * L.part;
-      if (theirs < 0.05 * T) continue;
+      const theirs = (T > 0 ? Math.min(T, sum(g, k => num(simUp(sim, k))) * L.scale) / T : 0) * winAlive;
+      if (theirs < 0.05 * winAlive) continue;
       const k = g.slice().sort((a, b) => num(simUp(sim, b)) - num(simUp(sim, a)))[0], f = L.info(k), w = f.duration > 0 && f.tickDmg > 0 ? f.tickDmg * f.ticks / f.duration : 1;
-      const need = Math.max(1, theirs - 0.02 * T), got = Math.min(need, total(without(L.upFair(g), L.dead)));
+      const need = Math.max(1, theirs - 0.02 * winAlive), got = Math.min(need, total(without(within(L.upFair(g), win), L.dead)));
       have += w * got; could += w * need;
       g.forEach(key => { const d = A.dots.find(x => x.key === key), fi = L.info(key); if (d) have -= num(d.lostTicks) * (fi.tickDmg || 0); });
     }
     if (!(could > 0)) add('dots', 'DoTs', null, 'The sim keeps no DoT up with this build.');
-    else add('dots', 'DoTs', 100 * have / could, 'Your DoTs had ' + pct(clamp(have / could, 0, 1)) + ' of the time on the boss the sim gives them, weighted by their damage and less the ticks cut off; resists are not held against you.');
+    else add('dots', 'DoTs', 100 * have / could, 'Your DoTs had ' + pct(clamp(have / could, 0, 1)) + ' of the time on the boss the sim gives them' + (L.win ? ' (in the ' + clock(winAlive) + ' judged)' : '') + ', weighted by their damage and less the ticks cut off; resists are not held against you.');
   }
   // cooldowns
   const cds = arr(A.cooldowns).filter(c => c.missed !== null && c.key !== 'baneOfDoom' && (c.uses > 0 || c.missed > 0));
@@ -730,19 +755,22 @@ function readFocus(L, A, ev) {
   const spans = list => { const s = list.slice(0, 3).map(g => clock(g.from) + ' to ' + clock(g.to)); return listed(s) + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : ''); };
   const put = (id, title, detail, dps, at, size) => rows.push({ id, title: cut(title, 70), detail: cut(detail, 300), dps: dps === null ? null : round(dps), times: moments(at || []), size: size || 0 });
   const cost = id => costs.find(c => c.id === id);
-  const longGaps = arr(A.gaps).filter(g => !g.dead), longest = longGaps.slice().sort((a, b) => b.seconds - a.seconds)[0];
-  const long = sum(L.pauses.filter(p => p[1] - p[0] >= GAP), p => p[1] - p[0]), shortWaits = Math.max(0, L.idle - long);
+  // a late first cast is a point of its own: its pause is not in "Keep casting"
+  const opening = g => L.late > 0 && g.from < 0.05 && g.to <= L.late + 0.05;
+  const longGaps = arr(A.gaps).filter(g => !g.dead && !opening(g)), longest = longGaps.slice().sort((a, b) => b.seconds - a.seconds)[0];
+  const idle = Math.max(0, L.idle - L.late);
+  const long = sum(L.pauses.filter(p => p[1] - p[0] >= GAP && !opening({ from: p[0], to: p[1] })), p => p[1] - p[0]), shortWaits = Math.max(0, idle - long);
   const dotRow = k => arr(A.dots).find(d => d.key === k);
   const early = arr(A.dots).filter(d => num(d.lostTicks) > 0);
 
   const idleRows = dps => {
     // the pauses, and beside them the slow moments between casts, share what the time not casting cost
-    const slow = L.idle > 0 ? shortWaits / L.idle : 0, w = A.waits, both = slow > 0.2 && slow < 0.8 && long > 0;
+    const slow = idle > 0 ? shortWaits / idle : 0, w = A.waits, both = slow > 0.2 && slow < 0.8 && long > 0;
     const simSays = L.sim ? ' The sim: ' + sec(L.simIdle) + '.' : '';
     if (slow < 0.8) {
       const d = dps === null ? null : both ? dps * (1 - slow) : dps;
-      put('idle', 'Keep casting', 'Nothing was cast for ' + sec(both ? long : L.idle) + (longGaps.length ? ', the longest from ' + clock(longest.from) + ' to ' + clock(longest.to) + (longest.after ? ' (after ' + longest.after + ')' : '') : '') + '.' + simSays +
-        (A.mana && A.mana.dry >= 1 ? ' You were out of mana for ' + sec(A.mana.dry) + ' of it.' : ''), d, longGaps.slice().sort((a, b) => b.seconds - a.seconds).slice(0, 8).map(g => g.from), both ? long : L.idle);
+      put('idle', 'Keep casting', 'Nothing was cast for ' + sec(both ? long : idle) + (L.late ? ' after your first cast' : '') + (longGaps.length ? ', the longest from ' + clock(longest.from) + ' to ' + clock(longest.to) + (longest.after ? ' (after ' + longest.after + ')' : '') : '') + '.' + simSays +
+        (A.mana && A.mana.dry >= 1 ? ' You were out of mana for ' + sec(A.mana.dry) + ' of it.' : ''), d, longGaps.slice().sort((a, b) => b.seconds - a.seconds).slice(0, 8).map(g => g.from), both ? long : idle);
     }
     if (slow >= 0.8 || both) {
       const d = dps === null ? null : both ? dps * slow : dps;
@@ -760,6 +788,10 @@ function readFocus(L, A, ev) {
     for (const c of costs) {
       const id = String(c.id), m = /^(dot|early):(.+)$/.exec(id);
       if (id === 'idle') idleRows(c.dps);
+      else if (/^channel:/.test(id)) { const ch = arr(ev.channels).find(x => 'channel:' + x.key === id) || {}; const at = arr(ch.shortest).filter(isNum); put(id, 'Let ' + L.name(id.slice(8)) + ' run longer', String(c.detail) + '.' + (at.length ? ' The shortest at ' + listed(at.slice(0, 4).map(clock)) + '.' : ''), c.dps, at); }
+      else if (id === 'opener') put(id, 'Begin sooner after the pull', String(c.detail) + '.', c.dps, [0]);
+      else if (id === 'coeTwice') put(id, 'Agree who keeps Curse of the Elements up', String(c.detail) + '.', c.dps, arr(ev.coe && ev.coe.replaced).filter(isNum));
+      else if (id === 'amplify') { const at = [].concat(...BANES.map(dotRow).filter(Boolean).map(d => d.applications.filter(a => a.amplified).map(a => a.t))); put(id, 'Amplify Curse before the Bane', String(c.detail) + '.' + say(at), c.dps, at); }
       else if (id === 'dead') put(id, 'Stay alive', 'You died at ' + listed(L.dead.slice(0, 3).map(d => clock(d[0]))) + ' and missed ' + sec(T - L.alive) + '.', c.dps, L.dead.map(d => d[0]));
       else if (id === 'stopped') put(id, 'Finish your casts', String(c.detail) + '.' + say(L.stopped.map(s => s.t)), c.dps, L.stopped.slice().sort((a, b) => b.seconds - a.seconds).map(s => s.t));
       else if (id === 'coe') { const d = dotRow(COE); put(id, 'Keep Curse of the Elements up', String(c.detail) + '.' + (d ? gapText(d.gaps) : ''), c.dps, d ? d.gaps.map(g => g.from) : []); }
@@ -804,7 +836,8 @@ function readFocus(L, A, ev) {
     extra.forEach(r => rows.push(Object.assign(r, { dps: round(r.dps), size: 0 })));
   } else if (T >= SHORT && L.total > 0) {
     // without the sim: what the log alone shows, the most time first, without numbers
-    if (!L.noCasts && L.idle > Math.max(3, 0.1 * L.alive)) idleRows(null);
+    if (L.late) put('opener', 'Begin sooner after the pull', 'First cast at ' + clock(L.late) + '. Waiting for the tank\'s threat is fine, but the first seconds are your easiest DoT time.', null, [0], L.late);
+    if (!L.noCasts && idle > Math.max(3, 0.1 * L.alive)) idleRows(null);
     if (T - L.alive > 0.5) put('dead', 'Stay alive', 'You died at ' + listed(L.dead.slice(0, 3).map(d => clock(d[0]))) + ' and missed ' + sec(T - L.alive) + '.', null, L.dead.map(d => d[0]), T - L.alive);
     const s = sum(L.stopped, x => x.seconds);
     if (s > 0.02 * T) put('stopped', 'Finish your casts', count(L.stopped.length, 'cast', 'casts') + ' stopped after ' + sec(s) + ' in all.' + say(L.stopped.map(x => x.t)), null, L.stopped.map(x => x.t), s);
@@ -842,14 +875,15 @@ function readGood(L, A, ev) {
   const out = [], T = L.T, sim = L.sim;
   if (T < SHORT || !(L.total > 0)) return out;
   const add = (rank, text) => out.push({ rank, text: cut(text, 160) });
-  if (sim && ev && isNum(ev.better) && ev.better >= 60) add(10, 'You did better than ' + Math.round(ev.better) + '% of the sim\'s fights.');
+  if (sim && ev && isNum(ev.better) && ev.better >= 60) add(10, 'You did better than ' + Math.round(ev.better) + '% of the sim\'s fights' + (ev.betterOf === 'boss' ? ' with your damage on the boss alone.' : '.'));
   if (!L.noCasts && L.alive > 0.9 * T) {
     const limit = sim ? num(L.simIdle) + 0.01 * T : 0.04 * T;
     if (L.idle <= limit) add(9, sim ? 'You were casting as much as the sim: only ' + sec(L.idle) + ' without a cast.' : 'You hardly ever stood about: only ' + sec(L.idle) + ' without a cast.');
   }
   if (sim && ev && ev.dotsJudged) {
-    const dots = A.dots.filter(d => !d.curse && num(d.simUptime) >= 0.3 && BANES.indexOf(d.key) < 0 && d.uptime >= d.simUptime - 0.015);
-    if (dots.length) add(8, listed(dots.slice(0, 3).map(d => d.name)) + (dots.length === 1 ? ' was' : ' were') + ' on the boss as long as the sim keeps ' + (dots.length === 1 ? 'it' : 'them') + ' up (' + listed(dots.slice(0, 3).map(d => pct(d.uptime))) + ').');
+    const up = d => (isNum(d.judgedUptime) ? d.judgedUptime : d.uptime);           // in the time judged, when that is not the whole fight
+    const dots = A.dots.filter(d => !d.curse && num(d.simUptime) >= 0.3 && BANES.indexOf(d.key) < 0 && up(d) >= d.simUptime - 0.015);
+    if (dots.length) add(8, listed(dots.slice(0, 3).map(d => d.name)) + (dots.length === 1 ? ' was' : ' were') + ' on the boss as long as the sim keeps ' + (dots.length === 1 ? 'it' : 'them') + ' up (' + listed(dots.slice(0, 3).map(d => pct(up(d)))) + ').');
     const bane = total(merge([].concat(...BANES.map(k => L.up(k))), 0, T)), theirs = Math.min(T, sum(BANES, k => num(simUp(sim, k))) * L.scale);
     if (theirs > 0.3 * T && bane >= theirs - 0.015 * T) add(6, 'A Bane was on the boss for ' + pct(bane / T) + ' of the fight.');
   } else if (ev && ev.dotsJudged) {
@@ -894,7 +928,7 @@ export function analyze(input, SPELLS) {
     A.cooldowns = readCooldowns(L, review);
     A.opener = readOpener(L);
   }
-  if (L.noCasts && L.rebuilt) { why.dots = 'The log has no casts and no debuffs for this fight.'; A.dots = []; readDots(L); } else A.dots = readDots(L);
+  if (L.noCasts && L.rebuilt) { why.dots = 'The log has no casts and no debuffs for this fight.'; A.dots = []; readDots(L, ev); } else A.dots = readDots(L, ev);
   if (L.noCasts || !arr(record.buffs).length) why.procs = L.noCasts ? NO_CASTS : 'The log shows no buffs of yours in this fight.'; else A.procs = readProcs(L, review);
   A.mana = L.noCasts ? null : readMana(L);
   if (!A.mana) why.mana = L.noCasts ? NO_CASTS : 'Your mana is not in the log.';
@@ -913,7 +947,7 @@ export function analyze(input, SPELLS) {
   if (sim && L.wasted <= 1 && L.wasted < 0.15 * taps) L.wasted = 0;                // one more than the sim's average is no mistake
 
   const map = tally(L);
-  A.spells = readSpells(L, review, map);
+  A.spells = readSpells(L, review, map, ev);
   A.luck = review ? readLuck(L, review, map) : null;
   if (!A.luck) why.luck = !sim ? NO_SIM : !review ? 'The sim\'s hit and crit chances are not there yet.' : 'There are too few hits to compare.';
   A.split = readSplit(L, review, why, ev);
@@ -930,7 +964,7 @@ export function analyze(input, SPELLS) {
     const plain = arr(ev.costs).filter(c => ['idle', 'stopped', 'dead', 'demon'].indexOf(c.id) >= 0), x = sum(plain, c => c.dps);
     if (x >= 1) notes.push('Of the ' + whole(A.split.play) + ' DPS the sim\'s casts do more than yours, ' + (x >= 0.9 * A.split.play ? 'the time lost (not casting, stopped casts, dead, the demon standing still) explains about all.' : 'the time lost (not casting, stopped casts, dead, the demon standing still) explains about ' + whole(x) + '.'));
   }
-  if (sim && ev.judged && L.total > 0 && L.bossDmg < 0.95 * L.total) notes.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds: the sim has none, so compare with care.');
+  if (sim && ev.judged && L.total > 0 && L.bossDmg < 0.95 * L.total) notes.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds: the sim has none, so compare with care' + (isNum(ev.bossPct) ? ' (on the boss alone: ' + Math.round(ev.bossPct) + '% of the sim).' : '.'));
   if (T > 0 && T - L.alive > 0.5) notes.push('The time you were dead counts for survival only.');
   // internal extras do not leave this file
   if (A.waits) delete A.waits.list;
@@ -957,7 +991,8 @@ export function reviewText(A, ev, record) {
   A = obj(A); ev = obj(ev); record = obj(record);
   const lines = [], T = num(record.dur), who = chat(obj(record.player).name), boss = chat(record.name) || 'Fight';
   lines.push((who ? who + ', ' : '') + boss + (record.kill === true ? ' (kill, ' : record.kill === false ? ' (wipe, ' : ' (') + clock(T) + ')');
-  lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + ')' : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' : ''));
+  const adds = num(ev.simDps) > 0 && isNum(ev.bossPct) && num(ev.adds) >= 0.05;
+  lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + ')' + (adds ? ' with adds; on the boss alone ' + whole(ev.bossDps) + ' DPS, ' + Math.round(ev.bossPct) + '%' : '') : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' + (ev.betterOf === 'boss' ? ' (boss alone)' : '') : ''));
   const sc = arr(A.scores).filter(s => s && isNum(s.score));
   if (sc.length) lines.push('Scores: ' + sc.map(s => s.title + ' ' + s.score).join(', '));
   if (A.split) lines.push(cut(A.split.text, 320) + (arr(A.split.reasons).length ? ' ' + chatText(A.split.reasons[0], 160) : ''));
@@ -1038,6 +1073,6 @@ export function raidReview(list, SPELLS) {
   return clean({ matrix, focus, scores, best: sorted.length ? pick(sorted[0]) : null, worst: sorted.length > 1 ? pick(sorted[sorted.length - 1]) : null, trend, fights: order.length });
 }
 function titleOf(c) {
-  const id = String(c.id), T = { idle: 'Keep casting', dead: 'Stay alive', stopped: 'Finish your casts', coe: 'Keep Curse of the Elements up', taps: 'Fewer Life Taps', demon: 'Keep your demon attacking', noDemon: 'Bring a demon', 'dot:bane': 'Keep a Bane up' };
+  const id = String(c.id), T = { idle: 'Keep casting', 'channel:wrack': 'Let Wrack run longer', opener: 'Begin sooner after the pull', coeTwice: 'Agree who keeps Curse of the Elements up', amplify: 'Amplify Curse before the Bane', dead: 'Stay alive', stopped: 'Finish your casts', coe: 'Keep Curse of the Elements up', taps: 'Fewer Life Taps', demon: 'Keep your demon attacking', noDemon: 'Bring a demon', 'dot:bane': 'Keep a Bane up' };
   return own(T, id) || cut(plainName(c.title, 'Other'), 60);
 }

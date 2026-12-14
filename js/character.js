@@ -18,8 +18,8 @@ export const BUILDS = [
 ];
 /** Races the sim knows ('none' = no racial ability). */
 export const RACES = [['human', 'Human'], ['gnome', 'Gnome'], ['orc', 'Orc'], ['undead', 'Undead'], ['troll', 'Troll'], ['none', 'Not known']];
-/** Gear choices: the sim's two lists, the gear of the log, own values. */
-export const GEAR_MODES = [['preBis', 'Pre-BiS'], ['maxBis', 'Max Pre-BiS'], ['log', 'From the log'], ['custom', 'Own values']];
+/** Gear choices: the sim's three lists (its page starts on Phase 1 BiS since v252), the gear of the log, own values. */
+export const GEAR_MODES = [['preBis', 'Pre-BiS'], ['maxBis', 'Max Pre-BiS'], ['p1Bis', 'Phase 1 BiS'], ['log', 'From the log'], ['custom', 'Own values']];
 /** Raid buffs, consumables and boss debuffs: those of the log, or the sim's usual set. */
 export const BUFF_MODES = [['log', 'From the log'], ['usual', "The sim's usual"]];
 export const GEAR_STATS = ['sp', 'shadowSp', 'fireSp', 'hitPct', 'critPct', 'hastePct', 'pierce', 'spellPen', 'int', 'spi', 'sta', 'mp5'];

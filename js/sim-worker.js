@@ -198,9 +198,11 @@ function setup(job, part) {
   var dur = num(job.dur, MIN_SECONDS, MAX_SECONDS, 180);
   var n = Math.floor(num(job.iterations, 1, 5000, 250));
   var cfg = WL.applyPageDefaults(copy(WL.DEFAULT_CONFIG));
-  cfg.fight.duration = dur; cfg.fight.durationVarPct = 0; cfg.fight.targets = 1; cfg.fight.multiDot = false;
+  cfg.fight.duration = dur; cfg.fight.durationVarPct = 0; cfg.fight.durationVarSec = 0; cfg.fight.targets = 1; cfg.fight.multiDot = false;
+  // the sim page's own default gear (Phase 1 BiS since v252) is not ours: Pre-BiS unless another is asked for
   var build = makeBuild(ch, notes), gearUsed = 'preBis', gearInfo = null;
-  if (ch.gearMode === 'maxBis') { cfg.gearMode = 'maxBis'; gearUsed = 'maxBis'; }
+  cfg.gearMode = 'preBis';
+  if (ch.gearMode === 'maxBis' || ch.gearMode === 'p1Bis') { cfg.gearMode = ch.gearMode; gearUsed = ch.gearMode; }
   if (ch.gearMode === 'custom' && ch.gear) {
     cfg.gearMode = null;
     var g = { critIncludesAll: !!ch.gear.critIncludesAll };
@@ -425,7 +427,7 @@ function makeReview(job) {
         out.buffsWeight = w;
         if (ra.ok && rep.ok) {
           var near = w >= 0.5 ? rep : ra;
-          rep = mixed(ra, rep, w, ['byKey'], ['dps', 'sorted', 'petDmg', 'demonDps']);
+          rep = mixed(ra, rep, w, ['byKey'], ['dps', 'bossDps', 'sorted', 'petDmg', 'demonDps']);
           rep.sd = meanSd(rep.sorted).sd; rep.notes = near.notes; rep.cautions = near.cautions;
         } else if (rep.ok) rep = ra;
       }
@@ -562,7 +564,8 @@ var TRINKET_BUFFS = { 'ephemeral power': 18820, 'unstable power': 19950, 'ascend
 var PET_NAME = { imp: 'the Imp', succubus: 'the Succubus', felhunter: 'the Felhunter', voidwalker: 'the Voidwalker' };
 // own: a fight of the sim itself (for the noise).
 function prepareReplay(x, log, own) {
-  var WL = self.WL, out = { ok: false, dps: null, sd: null, sorted: [], skipped: 0, casts: 0, moved: 0, movedMost: 0, reason: '', notes: [], cautions: [], byKey: {}, petDmg: null, petAway: 0, demonDps: null, noise: null };
+  var WL = self.WL, out = { ok: false, dps: null, sd: null, sorted: [], skipped: 0, casts: 0, moved: 0, movedMost: 0, reason: '', notes: [], cautions: [], byKey: {}, petDmg: null, petAway: 0, demonDps: null, noise: null,
+    bossDps: null, youBossDps: null, target: null, left: { casts: 0, seconds: 0, share: 1 }, tickGap: null, tickGapBy: {}, tickGapDps: 0 };
   function careful(text) { out.notes.push(text); out.cautions.push(text); }   // what can move the replay itself
   function no(reason) { out.reason = reason; return { runs: false, one: function () {}, finish: function () { return out; } }; }
   if (!log || typeof log !== 'object') return no('The casts of the log are not known.');
@@ -574,7 +577,7 @@ function prepareReplay(x, log, own) {
     x = fresh({ notes: [], dur: x.dur, n: x.n, cfg: x.cfg, build: alone, race: x.race });
     out.notes.push('You had no demon out: your casts are played without one, so what it would have added is not called luck.');
   }
-  var dur = x.dur, build = x.build, table = x.table, all = 0, noTalent = 0, missed = 0, casts = [], cheat = {};
+  var dur = x.dur, build = x.build, table = x.table, all = 0, noTalent = 0, missed = 0, casts = [], cheat = {}, extra = {};
   // A player casts a DoT, curse or channel again when it missed: whether these landed is taken from the log, not rolled anew.
   var brand = !!(build.pet && build.talents && build.talents.demonicBrand);   // Searing Pain for the brand: cast again as well
   function sticky(k) { return (WL.SPELLS[k].kind !== 'direct' && k !== 'lifeTap' && !WL.SPELLS[k].aoe) || (k === 'searingPain' && brand); }
@@ -587,12 +590,21 @@ function prepareReplay(x, log, own) {
     all++;
     if (!has(table, k)) { noTalent++; return; }
     if (c[3] === 'miss' && sticky(k)) { missed++; return; }
-    casts.push({ t: Math.max(0, t), end: Math.max(0, end), k: k, kept: c[3] === 'kept' });
+    var n = Number(c[4]), o = Number(c[5]);
+    casts.push({ t: Math.max(0, t), end: Math.max(0, end), k: k, kept: c[3] === 'kept', ticks: isFinite(n) && n >= 0 && n <= 100 ? Math.floor(n) : -1 });
+    if (isFinite(o) && o > 0 && o <= 20 && WL.SPELLS[k].kind === 'channel') extra[k] = (extra[k] || 0) + Math.floor(o);
   });
   casts.sort(function (a, b) { return a.t - b.t || a.end - b.end; });
-  var elsewhere = Math.floor(num(log.elsewhere, 0, MAX_CASTS, 0));
+  // casts on other enemies (adds): their time stays empty here, they deal nothing on this target
+  var elsewhere = Math.floor(num(log.elsewhere, 0, MAX_CASTS, 0)), awaySec = num(log.awaySec, 0, 1e5, 0);
   all += elsewhere;
   out.casts = all; out.skipped = noTalent + elsewhere;
+  out.left = { casts: elsewhere, seconds: Math.round(Math.min(dur, awaySec) * 10) / 10, share: num(log.share, 0, 1, 1) };
+  var tg = log.target && typeof log.target === 'object' ? log.target : null;
+  if (tg) out.target = { id: Math.floor(num(tg.id, 0, 1e9, 0)), inst: Math.floor(num(tg.inst, 0, 1e6, 1)), name: String(typeof tg.name === 'string' ? tg.name : '').slice(0, 80), boss: tg.boss === true };
+  var youDps = Number(log.youDps);
+  out.youBossDps = isFinite(youDps) && youDps >= 0 ? youDps : null;
+  if (elsewhere) out.notes.push(elsewhere + ' of your casts (' + Math.round(out.left.seconds) + ' s) were on other enemies: here they keep their time but deal no damage, and the replay is your damage on ' + (out.target && out.target.name ? out.target.name : 'the main target') + ' alone.');
   if (noTalent > 0.05 * all) return no(noTalent + ' of ' + all + ' casts need talents that the sim\'s character does not have.');
   if (casts.length < 3) return no('Too few casts in the log.');
   function pet(k) { return has(PET_NAME, k) ? PET_NAME[k] : 'a demon'; }
@@ -635,7 +647,8 @@ function prepareReplay(x, log, own) {
   Object.keys(slots).forEach(function (k) { slots[k] = slots[k].concat([NEVER]); });   // after the last use: held, never used by itself
   cfg.options.activesTimeline = slots;
   // a demon that stood still is no bad luck: its damage here counts only for the time it fought (idle: also while the player was dead)
-  var away = build.pet ? Math.min(dur, num(log.petAway, 0, 1e6, 0)) : 0, idle = build.pet ? Math.min(dur, Math.max(away, num(log.petIdle, 0, 1e6, 0))) : 0, active = 1 - idle / dur;
+  // and only its part on this target counts (a demon on the adds hit the boss less)
+  var away = build.pet ? Math.min(dur, num(log.petAway, 0, 1e6, 0)) : 0, idle = build.pet ? Math.min(dur, Math.max(away, num(log.petIdle, 0, 1e6, 0))) : 0, active = (1 - idle / dur) * num(log.petOnMain, 0, 1, 1);
   out.petAway = away;
   if (idle > 0.1 * dur) out.notes.push('Your demon did nothing for ' + Math.round(idle) + ' s; here its damage counts only for the time it fought.');
   // casting speed: the cast bars of the log against the sim's
@@ -652,7 +665,8 @@ function prepareReplay(x, log, own) {
   casts.forEach(function (c) { wakes.push(c.t); });
   b2.timeline = wakes.sort(ascending).map(function (t) { return { t: t, k: WAKE }; });
   b2.rotation = [REPLAY]; b2.actWhen = {}; b2.rules = []; b2.groups = {}; b2.params = {};
-  var dps = [], agg = {}, petDmg = 0, skipped = 0, moved = 0, movedMost = 0, fights = 0, topped = 0, forced = 0;
+  var dps = [], agg = {}, petDmg = 0, skipped = 0, moved = 0, movedMost = 0, fights = 0, topped = 0, forced = 0, plain = {};
+  var logTicks = log.ticks && typeof log.ticks === 'object' && !Array.isArray(log.ticks) ? log.ticks : {}, tickKeys = Object.keys(logTicks).filter(function (k) { return WL.TIMELINE_SPELLS.indexOf(k) >= 0 && Array.isArray(logTicks[k]) && num(logTicks[k][0], 0, 1e7, 0) > 0; });
 
   function one(i) {
     var at = 0, cur = null, own = null, SP = WL.SPELLS, changed = null, fire = null, gone = -9;
@@ -678,8 +692,15 @@ function prepareReplay(x, log, own) {
         if (late > 0.25) { moved++; if (late > movedMost) movedMost = late; }
         var room = Math.max(0.001, (at < casts.length ? casts[at].t : Infinity) - S.t), len = Math.max(0, c.end - S.t);
         if (sp.kind === 'channel') {
-          var full = sp.duration, ticks = Math.round(len / sp.tickEvery);
-          if (Math.abs(ticks * sp.tickEvery - len) <= 0.2) len = ticks * sp.tickEvery;   // log times are a little uneven; a tick must not be lost for it
+          var full = sp.duration, ev = sp.tickEvery, ticks;
+          if (c.ticks >= 0) {
+            // as many ticks as the log shows: at least up to the last of them (log times are a little uneven), and ended before the next
+            var whole = c.end - c.t;
+            len = Math.max(c.ticks * ev, Math.min(whole, (c.ticks + 1) * ev - 0.02)) - late;
+          } else {
+            ticks = Math.round(len / ev);
+            if (Math.abs(ticks * ev - len) <= 0.06) len = ticks * ev;   // a tick must not be lost for uneven log times, nor one be added
+          }
           len = Math.max(0.05, Math.min(full, len));
           changed = { k: k, was: full }; sp.duration = len;
           cur = { k: k, len: own.cast(k), gcd: Math.min(own.gcd(), Math.max(room, len)) };
@@ -697,25 +718,49 @@ function prepareReplay(x, log, own) {
     }
     WL.ACTIONS[REPLAY] = { label: 'replay', pick: pick };
     try {
-      var r = WL.simulateOnce(b2, x.race, cfg, { stats: x.stats, table: table, seed: WL.fightParams(x.cfg, i).seed, duration: dur, log: false });
-      var pet = r.petDmg * active;
-      dps.push((r.total - r.petDmg + pet) / dur); petDmg += pet; fights++;
+      var r = WL.simulateOnce(b2, x.race, cfg, { stats: x.stats, table: table, seed: WL.fightParams(x.cfg, i).seed, duration: dur, log: i < 2 && tickKeys.length > 0 });
+      if (r.log) r.log.forEach(function (e) { if (e.type === 'tick' && !e.crit && e.dmg > 0 && tickKeys.indexOf(e.spell) >= 0) (plain[e.spell] = plain[e.spell] || []).push(e.dmg); });
+      var pet = r.petDmg * active, more = 0;
+      // the extra ticks of a channel cut short or cast again (in the log, not in the sim): at this fight's own average tick
+      Object.keys(extra).forEach(function (k) { var q = r.bySpell[k]; if (q && q.ticks > 0) { var add = extra[k] * q.dmg / q.ticks; more += add; q.dmg += add; } });
+      dps.push((r.total - r.petDmg + pet + more) / dur); petDmg += pet; fights++;
       Object.keys(r.bySpell).forEach(function (k) { var p = pageKey(k), q = r.bySpell[k], a; if (!q.casts && !q.dmg) return; a = agg[p] || (agg[p] = { casts: 0, dmg: 0 }); var part = k.indexOf('pet:') === 0 ? active : 1; a.casts += q.casts * part; a.dmg += q.dmg * part; });
     } finally { restore(); delete WL.ACTIONS[REPLAY]; }
   }
   function finish() {
     var m = meanSd(dps);
     out.skipped += skipped / fights; out.moved = moved / fights; out.movedMost = movedMost; out.topped = topped / fights; out.forced = forced / fights;
-    if (out.skipped > 0.05 * all) {
-      out.reason = Math.round(out.skipped) + ' of ' + all + ' casts could not be played (' + (skipped / fights > out.skipped / 2 ? 'Conflagrate without Immolate' : elsewhere ? 'cast on other enemies' : 'other talents') + ').';
+    var here = all - elsewhere, lost = out.skipped - elsewhere;                     // casts on other enemies are left out on purpose
+    if (lost > 0.05 * here) {
+      out.reason = Math.round(lost) + ' of ' + here + ' casts could not be played (' + (skipped / fights > lost / 2 ? 'Conflagrate without Immolate' : 'other talents') + ').';
       return out;
     }
-    if (out.moved > 0.05 * all) { out.reason = 'Too many casts of the log overlap: ' + Math.round(out.moved) + ' of ' + all + ' had to be moved.'; return out; }
+    if (out.moved > 0.05 * here) { out.reason = 'Too many casts of the log overlap: ' + Math.round(out.moved) + ' of ' + here + ' had to be moved.'; return out; }
     if (out.forced > 0.05 * all) careful(Math.round(out.forced) + ' casts came earlier than the sim\'s cooldown allows: they are played anyway.');
     if (out.topped > 0.1 * all) careful('The sim\'s mana was too low for ' + Math.round(out.topped) + ' of your casts: they are played anyway.');
-    out.ok = true; out.dps = m.mean; out.sd = m.sd; out.sorted = dps.slice().sort(ascending); out.petDmg = petDmg / fights; out.demonDps = out.petDmg / dur;
+    out.ok = true; out.dps = m.mean; out.bossDps = m.mean; out.sd = m.sd; out.sorted = dps.slice().sort(ascending); out.petDmg = petDmg / fights; out.demonDps = out.petDmg / dur;
     Object.keys(agg).forEach(function (k) { out.byKey[k] = { casts: agg[k].casts / fights, dmg: agg[k].dmg / fights }; });
+    tickGap();
     return out;
+  }
+  // Plain ticks (no crit) of the log against the replay's own: a steady difference is spell power or a buff the sim does not know
+  // (another player's, a world buff, gear), not luck. tickGapDps = the part of (you - replay) it makes, an estimate.
+  // The average plain tick of the same casts at the same times: what changes it is the damage itself (spell power, buffs, what the
+  // boss takes), not luck (crits are left out; resists are in both).
+  function tickGap() {
+    var n = 0, w = 0, gapDps = 0;
+    tickKeys.forEach(function (k) {
+      var l = plain[k] || [], mine = num(logTicks[k][0], 0, 1e7, 0), cnt = num(logTicks[k][1], 0, 1e6, 0);
+      if (l.length < 5 || !(cnt > 0)) return;
+      var ratio = mine / (sum(l) / l.length);
+      out.tickGapBy[k] = Math.round(ratio * 1000) / 1000;
+      n += cnt * ratio; w += cnt;
+      if (has(out.byKey, k)) gapDps += out.byKey[k].dmg * (ratio - 1) / dur;
+    });
+    if (!w) return;
+    out.tickGap = Math.round(n / w * 1000) / 1000;
+    out.tickGapDps = gapDps;
+    if (Math.abs(out.tickGap - 1) > 0.03) careful('Your DoT ticks (without crits) were ' + Math.round(100 * Math.abs(out.tickGap - 1)) + '% ' + (out.tickGap > 1 ? 'bigger' : 'smaller') + ' than the sim\'s: ' + (out.tickGap > 1 ? 'spell power or a buff the sim does not know (gear, a world buff, another player\'s buff)' : 'a buff the sim counts that you did not have, or less spell power') + '. That makes about ' + Math.round(Math.abs(gapDps)) + ' DPS of the difference, and it is not luck.');
   }
   return { runs: true, one: one, finish: finish };
 }

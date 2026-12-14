@@ -28,6 +28,11 @@ WL.validateBuild = function (b) {
   if (b.sacrifice && b.pet && !t.demonicPact) errs.push('Keeping a pet out after a sacrifice needs Demonic Pact');
   if (b.sacrifice && b.pet && b.pet === b.sacrifice) errs.push('Demonic Pact: the sacrificed demon cannot be the one you keep out');
   if (!WL.OILS[b.oil]) errs.push('Unknown weapon oil "' + b.oil + '"');
+  Object.keys(b.ranks || {}).forEach(function (k) {                  // round 317: spell ranks of the build's own
+    var sk = k === 'nightfall' ? 'shadowBolt' : k, s = WL.SPELLS[sk], what = k === 'nightfall' ? 'Nightfall (Shadow Trance) Shadow Bolt' : s ? s.name : k;
+    if (!s) errs.push('A rank for an unknown spell "' + k + '"');
+    else if (!WL.rankEntry(sk, b.ranks[k])) errs.push(what + ': there is no Rank ' + b.ranks[k] + ' in the sim');
+  });
   // Round 157: rules ('rule:N'), groups ('group:Name', put in place) and variables of the build's own.
   (b.rotation || []).forEach(function (a) {
     var m = /^group:(.+)$/.exec(a); if (!m) return;
@@ -39,7 +44,9 @@ WL.validateBuild = function (b) {
   (b.rules || []).forEach(function (r, i) {
     var where = 'Rule ' + (i + 1) + (r && r.name ? ' (' + r.name + ')' : ''), s = r && WL.SPELLS[r.spell];
     if (!s || WL.RULE_SPELLS.indexOf(r.spell) < 0) { errs.push(where + ': unknown spell "' + (r && r.spell) + '"'); return; }
-    if (s.talent && !t[s.talent]) errs.push(where + ': ' + s.name + ' needs the ' + WL.TALENT_BY_KEY[s.talent].name + ' talent');
+    // Round 301: only for a rule in the priority (or a group) — one that is not does nothing (a copy of Wrack DS without Siphon Life).
+    var used = [b.rotation || []].concat(Object.keys(b.groups || {}).map(function (g) { return b.groups[g] || []; })).some(function (l) { return l.indexOf('rule:' + i) >= 0; });
+    if (used && s.talent && !t[s.talent]) errs.push(where + ': ' + s.name + ' needs the ' + WL.TALENT_BY_KEY[s.talent].name + ' talent');
     errs = errs.concat(WL.condErrors(r.when, b, where));
   });
   Object.keys(b.actWhen || {}).forEach(function (k) {                // round 166: conditions on built-in actions
@@ -60,7 +67,8 @@ WL.validateBuild = function (b) {
   else if (fi >= 0 && fi < rot.length - 1) errs.push('Everything after the first filler (' + WL.actionOf(rot[fi], b).label + ') is never cast — move the filler to the end');
   // Talent-gated actions without the talent (they would silently never fire).
   var gated = { conflagrate: 'conflagrate', conflagrateExpire: 'conflagrate', shadowburn: 'shadowburn', incinerate: 'incinerate', wrack: 'wrack', wrackDots: 'wrack', siphonLife: 'siphonLife',
-    searingPainBrand: 'demonicBrand', searingPainDecimation: 'decimation', lifeTapPet: 'demonicEnergies', shadowburnSnF: 'shadowAndFlame', conflagrateSnF: 'shadowAndFlame', shadowBoltSpread: 'improvedShadowBolt', isbUpkeep: 'improvedShadowBolt' };
+    searingPainBrand: 'demonicBrand', searingPainDecimation: 'decimation', lifeTapPet: 'demonicEnergies', shadowburnSnF: 'shadowAndFlame', conflagrateSnF: 'shadowAndFlame', shadowBoltSpread: 'improvedShadowBolt', isbUpkeep: 'improvedShadowBolt',
+    curseOfExhaustion: 'curseOfExhaustion' };   // round 330 [A144]
   if (rot.indexOf('shadowburnSnF') >= 0 && !t.shadowburn) errs.push('"' + WL.ACTIONS.shadowburnSnF.label + '" needs the Shadowburn talent');
   if (rot.indexOf('conflagrateSnF') >= 0 && !t.conflagrate) errs.push('"' + WL.ACTIONS.conflagrateSnF.label + '" needs the Conflagrate talent');
   rot.forEach(function (a) { if (gated[a] && !t[gated[a]]) errs.push('"' + WL.ACTIONS[a].label + '" needs the ' + WL.TALENT_BY_KEY[gated[a]].name + ' talent'); });   // rot: groups put in place
@@ -72,6 +80,7 @@ WL.validateBuild = function (b) {
     });
   });
   if ((rot.indexOf('searingPainBrand') >= 0 || rot.indexOf('lifeTapPet') >= 0) && !b.pet) errs.push('Demonic Brand upkeep / Life Tap for the pet need a pet out');
+  if (rot.indexOf('healthFunnel') >= 0 && !b.pet) errs.push('"' + WL.ACTIONS.healthFunnel.label.replace(/_/g, '…') + '" needs a demon out');   // round 330e [A142]
   // Mid-fight pet swap (round 35): sacrifice the pet at execute, Fel Domination, summon the other one.
   [['swapToImp', 'imp'], ['swapToSuccubus', 'succubus']].forEach(function (s) {
     if (rot.indexOf(s[0]) < 0) return;
@@ -97,13 +106,13 @@ WL.validateBuild = function (b) {
 };
 
 // Spells a player can put on the fight timeline (all castable Warlock spells; Bane of Havoc is automatic with 2+ targets).
-WL.TIMELINE_SPELLS = ['curseOfElements', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn',
+WL.TIMELINE_SPELLS = ['curseOfElements', 'curseOfExhaustion', 'baneOfDoom', 'baneOfAgony', 'corruption', 'siphonLife', 'immolate', 'conflagrate', 'shadowburn',
   'soulFire', 'shadowBolt', 'incinerate', 'searingPain', 'drainLife', 'drainSoul', 'wrack', 'hellfire', 'rainOfFire', 'deathCoil', 'lifeTap'];
 
 // Time a timeline entry blocks the caster (cast or GCD, whichever is longer; channels their full duration), with the stats
 // of `cfg` (haste, Spellstone, Bane). Decimation / Shadow Trance can only make casts shorter, so they are not assumed.
 WL.timelineSpan = function (b, cfg, k) {
-  var st = WL.computeStats(b, 'human', cfg), tab = WL.buildSpellTable(b, st, cfg), s = WL.SPELLS[k], h = 1 + (st.hastePct || 0) / 100;
+  var st = WL.computeStats(b, 'human', cfg), tab = WL.buildSpellTable(b, st, cfg), s = (tab[k] && tab[k].spell) || WL.SPELLS[k], h = 1 + (st.hastePct || 0) / 100;   // round 317: at the build's rank
   var gcd = Math.max(cfg.combat.minGcd, cfg.combat.gcd / h);
   if (k === 'lifeTap' || !tab[k]) return { cast: 0, span: gcd, gcd: gcd };
   if (s.kind === 'channel') return { cast: s.duration, span: s.duration, gcd: gcd };
@@ -212,10 +221,12 @@ WL.encodeBuild = function (b) {
   if (b.vars && Object.keys(b.vars).length) o.vars = b.vars;
   if (b.actWhen && Object.keys(b.actWhen).length) o.aw = b.actWhen;                                                   // round 166
   if (b.gearOf) o.g = b.gearOf;                                                                                        // round 281: whose Pre-BiS gear list
+  var rk = WL.cleanRanks(b.ranks); if (rk) o.rk = rk;                                                                  // round 317: spell ranks
   return WL.BUILD_CODE_PREFIX + btoa(unescape(encodeURIComponent(JSON.stringify(o))));
 };
 
-// Shadow Bolt Rank 2 was gutted in Forever and removed (round 81): old build codes and saved builds still load — the Rank 2
+// Shadow Bolt Rank 2 actions were removed in round 81 (then said to be gutted; round 317, user 2026-12-03: "it's not gutted
+// anymore" — any rank is now a build setting, build.ranks). Old build codes and saved builds still load — the Rank 2
 // filler / ISB upkeep become their max-rank twins, "Rank 2 below 740 mana" and Rank 2 timeline entries are dropped.
 WL.R2_ACTIONS = { shadowBoltR2: 'shadowBolt', isbUpkeepR2: 'isbUpkeep', shadowBoltR2LowMana: null };
 WL.migrateRotation = function (rot) {
@@ -259,7 +270,38 @@ WL.decodeBuild = function (code) {
   if (o.groups && typeof o.groups === 'object') { b.groups = {}; Object.keys(o.groups).forEach(function (k) { if (Array.isArray(o.groups[k])) b.groups[String(k).slice(0, 30)] = o.groups[k].map(String); }); }
   if (o.aw && typeof o.aw === 'object') { b.actWhen = {}; Object.keys(o.aw).forEach(function (k) { if (WL.ACTIONS[k] && o.aw[k]) b.actWhen[k] = o.aw[k]; }); if (!Object.keys(b.actWhen).length) delete b.actWhen; }   // round 166
   if (o.vars && typeof o.vars === 'object') { b.vars = {}; Object.keys(o.vars).forEach(function (k) { var v = o.vars[k]; if (v && (v.cond || typeof v.num === 'number')) b.vars[String(k).slice(0, 30)] = v.cond ? { cond: v.cond } : { num: +v.num }; }); }
+  var rk = WL.cleanRanks(o.rk); if (rk) b.ranks = rk;                // round 317: spell ranks (a code without them: every spell at "Highest")
   return b;
+};
+
+// Round 317: a build's spell ranks (build.ranks = { <spell key>: <rank number>, nightfall: <Shadow Bolt rank under Shadow
+// Trance> }; a spell not named = "Highest") with only spells of the sim and whole rank numbers. undefined when none is left.
+WL.cleanRanks = function (r) {
+  var out = {}, any = false;
+  Object.keys(r && typeof r === 'object' ? r : {}).forEach(function (k) {
+    var n = r[k];
+    if ((k === 'nightfall' || WL.SPELLS.hasOwnProperty(k)) && typeof n === 'number' && n >= 1 && n <= 99 && Math.round(n) === n) { out[k] = n; any = true; }
+  });
+  return any ? out : undefined;
+};
+// The spells of build b whose rank can be picked: those its priority, rules, groups and timeline can cast (and Life Tap,
+// which every build casts), in the order of WL.SPELLS; each with more than one rank (WL.ranksOf). Plus 'nightfall' when the
+// build has the Nightfall talent and can cast Shadow Bolt.
+WL.ACTION_CASTS = { bane: ['baneOfDoom', 'baneOfAgony'], shadowTrance: ['shadowBolt'], lifeTapPet: ['lifeTap'], lifeTapBelow: ['lifeTap'], lifeTapNeed: ['lifeTap'],
+  wrackDots: ['wrack'], multiDot: ['curseOfElements', 'corruption', 'baneOfAgony', 'immolate', 'siphonLife'], shadowburnSnF: ['shadowburn'], conflagrateSnF: ['conflagrate'],
+  conflagrateExpire: ['conflagrate'], shadowBoltSpread: ['shadowBolt'], isbUpkeep: ['shadowBolt'], deathCoilFinisher: ['deathCoil'], searingPainBrand: ['searingPain'],
+  soulFireShards: ['soulFire'], searingPainExecute: ['searingPain'], searingPainDecimation: ['searingPain'], activateTrinket: [], swapToImp: [], swapToSuccubus: [] };
+WL.rankableSpells = function (b) {
+  var used = { lifeTap: 1 }, t = (b && b.talents) || {};
+  WL.actionsInUse(b || {}).forEach(function (a) {
+    var m = /^rule:(\d+)$/.exec(a), r = m && b.rules && b.rules[+m[1]];
+    if (r) { used[r.spell] = 1; return; }
+    (WL.ACTION_CASTS[a] || (WL.SPELLS[a] ? [a] : [])).forEach(function (k) { used[k] = 1; });
+  });
+  (b && b.timeline || []).forEach(function (e) { if (e && WL.SPELLS[e.k]) used[e.k] = 1; });
+  var out = Object.keys(WL.SPELLS).filter(function (k) { var s = WL.SPELLS[k]; return used[k] && WL.ranksOf(k) && !(s.talent && !t[s.talent]); });
+  if (t.nightfall && used.shadowBolt && WL.ranksOf('shadowBolt')) out.push('nightfall');
+  return out;
 };
 
 // Actions a user may put in a priority list (excludes test-only actions).
@@ -311,6 +353,24 @@ WL.ACTION_TALENTS = {
   isbUpkeep: ['improvedShadowBolt'], shadowburnSnF: ['shadowAndFlame', 'shadowburn'], conflagrateSnF: ['shadowAndFlame', 'conflagrate'],
   swapToImp: ['demonicSacrifice', 'demonicPact', 'felDomination'], swapToSuccubus: ['demonicSacrifice', 'demonicPact', 'felDomination'],
 };
+// Round 325: the talents of build b that need this point of `key` to be legal: with one point fewer there, they lose their
+// row (5 points per row above them in the tree) or their prerequisite. Deepest first. The value of reaching them is not
+// in the point's own number (buildWithoutPoint keeps them); the table shows them as "Needed for".
+// Round 325b: all = true asks the same for the whole talent (every point of it gone, as WL.buildWithoutTalent).
+WL.pointNeededFor = function (b, key, all) {
+  var t0 = b.talents || {}, tal = WL.TALENT_BY_KEY[key], out = [];
+  if (!tal || !t0[key]) return out;
+  var t1 = JSON.parse(JSON.stringify(t0)); t1[key] = all ? 0 : t1[key] - 1;
+  function above(t, x) { var s = 0; Object.keys(t).forEach(function (k) { var y = WL.TALENT_BY_KEY[k]; if (y && y.tree === x.tree && y.row < x.row) s += t[k]; }); return s; }
+  Object.keys(t0).forEach(function (k) {
+    var x = WL.TALENT_BY_KEY[k];
+    if (!x || k === key || !t0[k]) return;
+    var rowLost = x.tree === tal.tree && x.row > tal.row && above(t0, x) >= x.row * 5 && above(t1, x) < x.row * 5;
+    var reqLost = x.req === key && (t0[key] || 0) >= x.reqQty && (t1[key] || 0) < x.reqQty;
+    if (rowLost || reqLost) out.push(k);
+  });
+  return out.sort(function (a, z) { return WL.TALENT_BY_KEY[z].row - WL.TALENT_BY_KEY[a].row; });
+};
 // A copy of build b with one point fewer in talent `key`. When the talent is gone completely, whatever only it allowed goes
 // too: its priority actions and timeline spells, the sacrifice (Demonic Sacrifice); a priority left without a filler gets
 // Shadow Bolt at the end. Row and 51-point rules are not rechecked — it measures what the point does, not a legal build.
@@ -319,7 +379,11 @@ WL.buildWithoutPoint = function (b, key) {
   var t = JSON.parse(JSON.stringify(b.talents || {})), notes = [];
   var c = { short: b.short, talents: t, pet: b.pet || null, sacrifice: b.sacrifice || null, oil: b.oil, rotation: (b.rotation || []).slice(),
             timeline: b.timeline ? b.timeline.map(function (e) { return { t: e.t, k: e.k }; }) : undefined, params: b.params,
-            rules: b.rules, groups: b.groups, vars: b.vars, actWhen: b.actWhen };   // round 172: the APL parts go with it
+            rules: b.rules, groups: b.groups, vars: b.vars, actWhen: b.actWhen, ranks: b.ranks,   // round 172: the APL parts go with it; round 317: the spell ranks
+            gearOf: b.gearOf || (b.key && !b.custom ? b.key : undefined) };
+  // Round 325 (user: "some talents have value even though they dont contribute to dps"): the Pre-BiS gear list goes with it
+  // too (round 281's gearOf). Without it every copy wore the common list while the build itself wore its own, so every
+  // row carried the gap between the two lists (Wrack DS: about +35.7 DPS on talents that do nothing for damage).
   if (!t[key]) return { build: c, notes: notes };
   if (--t[key] > 0) return { build: c, notes: notes };
   delete t[key];
@@ -337,4 +401,14 @@ WL.buildWithoutPoint = function (b, key) {
   if (!c.rotation.some(function (a) { return WL.ACTIONS[a] && WL.ACTIONS[a].filler; })) { c.rotation.push('shadowBolt'); notes.push('Shadow Bolt added as the filler'); }
   c.params = WL.cleanParams(b.params, c.rotation);
   return { build: c, notes: notes };
+};
+// Round 325b (user: "can we instead change the table to how much dps the talent adds vs not having it at all"): a copy of
+// build b without any point in talent `key`, with the same consequences as WL.buildWithoutPoint's last point (its priority
+// actions, timeline spells, the sacrifice go too). Rows and the 51 points are not rechecked here either.
+WL.buildWithoutTalent = function (b, key) {
+  var t = b.talents || {};
+  if (!t[key] || t[key] === 1) return WL.buildWithoutPoint(b, key);
+  var one = {}; Object.keys(b).forEach(function (k) { one[k] = b[k]; });
+  one.talents = JSON.parse(JSON.stringify(t)); one.talents[key] = 1;
+  return WL.buildWithoutPoint(one, key);
 };

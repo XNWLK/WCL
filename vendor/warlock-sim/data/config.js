@@ -6,6 +6,8 @@ WL.DEFAULT_CONFIG = {
   fight: {
     duration: 180,          // seconds (round 162, user: "i'm told fights will be longer than 2 minutes"; 180 until round 82, 120 in rounds 82–161)
     durationVarPct: 10,     // each fight lasts duration ± up to 10% (uniform, seeded) - removes exact-length artifacts [A56]
+    durationVarMode: 'sec', // round 315: 'pct' = ± durationVarPct %, 'sec' = ± durationVarSec seconds (only one of them is used); round 316 (user): 'sec' by default
+    durationVarSec: 5,      // round 315: ± seconds when durationVarMode is 'sec'; round 316 (user: "set the default fight length to +-5 seconds instead of +-10%"): 5 (was 15)
     iterations: 1000,       // fights per build/race (user: 1000)
     weightIterations: 1000, // fights per stat-weight run
     seed: 12345,            // RNG seed (same seed = reproducible results)
@@ -15,6 +17,12 @@ WL.DEFAULT_CONFIG = {
     channelEndDelayMs: 150, // round 288 (user: "yes do it as one package."): reaction delay after a channel that runs to its natural end (never after a clip); Warcraft Logs, round 286: ~155 ms after a full Wrack [A36]
     clipReaction: true,     // round 291 (user: "yes add the clip reaction with a setting to turn it off?"): a channel cut short for a higher-priority spell is cut channelEndDelayMs (+ latency) after the tick, like a natural end; false = on the tick (before round 291) [A36]
     travelMs: 0,            // travel time of projectiles (Shadow Bolt, Soul Fire, Incinerate, Death Coil, Firebolt); 0 = right in front of the boss (user, round 39) [A65]
+    // Round 331 (user: "grim reach and destructive reach aren't implemented"): your distance to the boss in yards. Every enemy
+    // (the boss, the extra targets, a dying add) stands there; your demon goes to the boss. A spell is only cast when it reaches
+    // that far (its range with Grim Reach / Destructive Reach; Hellfire and the Goblin Sapper Charge: their radius around you;
+    // Rain of Fire, Dense Dynamite and Thorium Grenade: range to the aimed spot + radius). 0 = right at the boss: everything
+    // reaches (the default; nothing changes). Not tied to travelMs. [A146]
+    distance: 0,
     precast: '',            // round 127 (user): a spell with a cast bar that you start before the pull so that it completes as the fight timer starts ('' = none; one of WL.PRECAST_SPELLS) [A87]
     moveEvery: 0,           // every N s ...
     moveDuration: 0,        // ... you move for M s (only instants while moving). 0 = no movement
@@ -22,9 +30,41 @@ WL.DEFAULT_CONFIG = {
     lifeTapWhileMoving: false, // round 62 (user): Life Tap (instant) when nothing else can be cast because of movement [A71]
     targets: 1,             // 2-3 targets: Bane of Havoc (talent) on target 2 copies 15% of your damage to it
     multiDot: false,        // with 2-3 targets: keep your DoTs on the extra targets too (A61)
+    // Round 330 (user: "implement the talents that haven't been implemented yet"): an add dies under your Drain Soul every
+    // N s (0 = never). Only builds with Soul Harvesting do it: Drain Soul on the dying add (a global cooldown and its mana),
+    // then Soul Harvest for 10 s (engine/sim.js). The adds are not the extra targets above. [A140]
+    soulHarvestEvery: 0,
     // Healing you receive (round 119, user): healAmount health every healEvery seconds, first at healEvery. Your health pays
     // for Life Tap (424), Hellfire's damage to yourself, the Demonic Rune and the Goblin Sapper. 0 = nobody heals you. [A83]
     healAmount: 1000, healEvery: 10,
+    // Round 318 (user: "do all 4"; public evidence notes (Forever, 2026-10-04 … 12-02): a leech heals its caster for the damage
+    // it dealt × a factor the target sets — 1.0 on one level-60 creature, about 0.73 on a level 61, 0.82–0.92 on levels 57–59
+    // of another, mostly 0.5 to 1.0; a level-63 boss is not measured and the notes give no formula): every leech — Drain Life,
+    // Siphon Life, Death Coil, Touch of the Grave — heals damage × leechFactor. Default 1 (user, 2026-12-03: "set default leech
+    // to 1"; the full heal, as in rounds 119–317); the setting lets you try the observed 0.5–1.0. [A83]
+    leechFactor: 1,
+    // Round 330 (user: "implement the talents that haven't been implemented yet" → "do all"): your own Demon Armor, kept up
+    // all fight (Warlocks keep it up): its 15 health per 5 s (× 1.15 / 1.30 with Demonic Aegis) regenerate in combat like an
+    // item's HP5; its armor and Shadow resistance do nothing here (the boss does not hit you). false = not up. WL.DEMON_ARMOR,
+    // WL.demonArmorOf (data/trinkets.js). [A141]
+    demonArmor: true,
+    // Round 330 (user: "implement the talents that haven't been implemented yet" → "do all") [A139]: the Imp's Fire Shield on
+    // the tank. fireShield on = the tank is in your group and wears your Imp's Fire Shield while the Imp is out (not after
+    // Demonic Sacrifice or a swap away); every landed boss melee hit on the tank, one each tankHitEvery s (the first at a
+    // random moment of the first interval), deals the shield's Fire damage to the boss as your demon's damage. Off by
+    // default: the shield only goes on members of your group, a Warlock is rarely in the tank's group, and a Druid's Thorns
+    // on the tank replaces it. 3 s = a 2.0 s boss swing with about a third of the swings dodged, parried or missed.
+    fireShield: false, tankHitEvery: 3,
+    // Round 330e (user: "i want all talents to be implemented") [A142]: your demon's health and its utility spells. All off by
+    // default, so nothing changes unless you set them (engine/sim.js "demon health and demon abilities").
+    petDmgTaken: 0,          // your demon takes this much damage a second (Physical; 0 = none). It can die.
+    petResummon: true,       // a dead demon is summoned again (the summon of the mid-fight pet swap: 10 s cast, Fel Domination when ready)
+    petTaunt: false,         // Voidwalker: Torment and Suffering on autocast (threat for the demon)
+    petSacrificeBelow: 0,    // Voidwalker: Sacrifice when its health falls below this % (0 = never): a shield on you, the demon dies
+    petTaintedBlood: false,  // Felhunter: keeps Tainted Blood up
+    petSpellLock: false,     // Felhunter: Spell Lock on cooldown (nothing to interrupt on the boss: counted only)
+    petDevourPerMin: 0,      // Felhunter: magic effects to devour a minute (0 = none on a boss); each one heals it
+    petSoothingKiss: false,  // Succubus: Soothing Kiss on cooldown (lowers her threat; costs her mana)
     // Round 209 (user): what the boss is and where the fight is — only trinket effects depend on them (WL.BOSS_TYPES,
     // WL.ZONE_TYPES in data/trinkets.js; '' = not set). [A113]
     bossType: '', zone: '',
@@ -50,20 +90,33 @@ WL.DEFAULT_CONFIG = {
     // Round 241 (user: "implement everything"): Dismantle (weapon enchant) deals 60–90 Nature to Mechanical bosses at this % per
     // landed damaging cast. GUESS: its aura's value 10 (Wowhead lists 100% on one aura, 30% on another; a server script). [A129]
     dismantleChancePct: 10,
+    // Round 318 (user: "do all 4"; public evidence notes (Forever, 2026-09-27 … 11-25): health regeneration in combat) [A83]: a
+    // tick every tickS s from the pull (the game's 2.02 s timer, which runs on at full health) credits HP5 × tickS / 5
+    // (0.404 × HP5) health; no base (Spirit) health regenerates in combat, except a Troll's: Regeneration keeps trollInCombat
+    // of its own out-of-combat tick, which is trollRegen × spiritK × the class table rate (Warlock, level 60: perSpi50 a
+    // point of Spirit up to 50, perSpiAbove beyond; the TBC Classic tables the notes read, × 1.517 in every class's logs).
+    healthRegen: { tickS: 2.02, trollInCombat: 0.2, trollRegen: 1.2, spiritK: 1.517, perSpi50: 5 / 39, perSpiAbove: 1 / 22 },
     gcd: 1.5,
     minGcd: 1.0,            // [A08]
     manaPerInt: 15,         // [A10]
     bossArmor: 3731,        // typical L63 raid boss armor (Classic); pet melee reduction = armor / (armor + 400 + 85 × 60) [A54]
-    // Mana regen per 2 s from Spirit (Classic Warlock formula): 8 + Spirit / 4 [A55]. Used by Innervate and, since round 114,
-    // by the 5-second rule: Spirit regeneration only runs while you have spent no mana for fsrSeconds (user, round 114;
-    // Life Tap does not restart the 5 s). 0 = no Spirit regeneration in combat (rounds 1–113). [A82]
-    spiritRegenBase: 8, spiritRegenPerSpi: 0.25, fsrSeconds: 5,
+    // Mana regen per 2 s from Spirit (WL.spiritRegen2s, engine/stats.js) [A148]: Spirit × spiritRegenLowPerSpi up to
+    // spiritRegenLowSpi Spirit, spiritRegenBase + spiritRegenPerSpi × Spirit above — Spirit / 4 a second up to 50 Spirit,
+    // 6.25 + Spirit / 8 a second above (12.5 at 50 either way). Round 332b (public log studies (Forever): character sheets of
+    // twelve characters, a Warlock with 211 Spirit at 163 mana per 5 s); rounds 1–331: 8 + Spirit / 4 per 2 s at any Spirit
+    // (the Classic Warlock formula, A55). Used by Innervate and, since round 114, by the 5-second rule: Spirit regeneration
+    // only runs while you have spent no mana for fsrSeconds (user, round 114; Life Tap does not restart the 5 s).
+    // 0 = no Spirit regeneration in combat (rounds 1–113). [A82]
+    spiritRegenBase: 12.5, spiritRegenPerSpi: 0.25, spiritRegenLowSpi: 50, spiritRegenLowPerSpi: 0.5, fsrSeconds: 5,
     // Resistance & Spell Pierce [A43][A44]
     targetResist: { shadow: 0, fire: 0 },   // boss resistance before reductions (rolled as partial resists since round 39)
     // Level-based resistance: +8 per level the boss is above you = +24 vs a level-63 boss. Round 118 (user): it exists in
-    // Forever and Curse of the Elements can take it to 0 — so it is on, and counts as part of the resistance the curse
-    // reduces (rounds 39–117: off by default, and added after the curse as in Classic). [A43]
-    levelResist: { on: true, perLevel: 8, levelDiff: 3 },
+    // Forever and Curse of the Elements can take it to 0 — so it counts as part of the resistance the curse reduces
+    // (rounds 39–117: added after the curse as in Classic). Round 336 (user: "this needs to be off by default"): off by
+    // default (rounds 118–335: on; rounds 39–117: off); the Fight setting turns it on. Old settings codes say on or off
+    // themselves; share links from before round 336 that left it out (it was their default) open with it on
+    // (engine/settings-code.js WL.shareSnapshot). [A43]
+    levelResist: { on: false, perLevel: 8, levelDiff: 3 },
     coeResistReduction: 75,                  // Curse of the Elements R4 (cannot go below 0)
     // Round 210 (user: "play around with [a Spell Piercing calculator] to get the math on spell pierce"): 'fitted' = the share
     // R / (|R| + 8 × your level + 19) fitted to Forever combat logs, rolled in tenths, a DoT tick a tenth of it [A115];
@@ -192,6 +245,10 @@ WL.DEFAULT_CONFIG = {
     // Round 248: under 'doom' a build that never casts Doom pops them right before its first filler cast (the opening DoTs
     // and curse up), not on the pull; Blood Fury and Power Infusion also wait for an Amplify Curse Bane of Agony until it
     // has activesAmpLeft s or less left (its strongest ticks). 0 = no wait for the Bane. See engine/sim.js ampHold.
+    // Round 302: Eureka! under 'doom' (and unplaced under 'custom'): right before a filler, not at the Doom explosion. [A31]
+    // Round 305 (user): under 'doom' (and unplaced under 'custom') a cooldown for which waiting would cost more than a quarter
+    // of a use before the expected end of the fight (fight.duration) is used earlier: right before the first filler cast, the
+    // opening DoTs up. See engine/sim.js waitLoses. [A77]
     activesPolicy: 'doom',
     activesAmpLeft: 17,
     // 'custom' (round 92, user): a cooldown timeline — per cooldown a list of times (s from the pull) at which you use it:
@@ -220,6 +277,13 @@ WL.DEFAULT_CONFIG = {
       { tree: 'destruction', minPoints: 25 },
     ],
   },
+  // Round 342 (user: "calculate the dps without the pet but add a note to it saying how much the pet would add … this would
+  // make the book weaker than therazanes for example, which is more realistic"; picked "Off by default, can turn on"): the
+  // on-use items that summon a creature (WL.TRINKET_FX / WL.ITEM_FX use.summon: Book of the Dead's and Ancient Cornerstone Grimoire's Summoned Skeleton, Zarla's
+  // Snack Pouch's Black Dragon Whelp, Cannonball Runner's Scarlet Cannon) are only used when this is on; off, they bring
+  // their stats. Settings codes and share links from before round 342 had them counted, so they open with it on
+  // (engine/settings-code.js).
+  itemSummons: false,
   // Demonic Brand (Wowhead 1293695, R3 tooltip): each pet attack on a branded target adds
   // ((60 − 26) × 1.5 + 14…17 + 0.078 × Shadow spell power) × (pet damage modifiers) Fire/Shadow damage. [A51]
   demonicBrand: { baseMin: 65, baseMax: 68, shadowSpCoef: 0.078, duration: 10 },
@@ -243,13 +307,40 @@ WL.DEFAULT_CONFIG = {
   // critical strike" GEAR (stats.gearCritPct: the gear's crit, not your Intellect, buffs or consumables) — fromOwner false.
   // fromOwner true = the change announced on the community bug tracker and not live: your whole spell crit (rounds 152–243).
   // Melee keeps the attack table's −4.8% against a +3 boss (combat.petMelee). [A95]
-  petCrit: { fromOwner: false, ownMeleePct: 0.7, ownSpellPct: 0 },
+  // Round 313 (patch 2026-12-01: "Fixed an issue where succubus and incubus were not getting the correct spell critical
+  // strike chance"; the user: "demon now uses our crit"): fromOwner true is live now.
+  petCrit: { fromOwner: true, ownMeleePct: 0.7, ownSpellPct: 0 },
   // Mid-fight pet swap (round 35, A63; Wowhead Forever spell pages, 2026-09-25): Summon Imp 688 = 80% of base mana,
   // Summon Succubus 712 = 100%, 10 s cast, 1.5 s GCD; Demonic Sacrifice 18788 and Fel Domination 18708 are instant and
   // off the GCD; Fel Domination: next summon −6 s cast, −50% mana, 5 min cooldown; Master Summoner: −2/−4 s, −20/−40%
   // mana. The two mana reductions are assumed to add up (−90% with 2/2 Master Summoner). Base mana = 1373 (A09).
   petSwap: { summonCast: 10, summonCostPctBase: { imp: 80, succubus: 100, felhunter: 80, voidwalker: 80 },
              felDom: { castRed: 6, costRedPct: 50, cd: 300 }, masterSummoner: { castRed: [2, 4], costRedPct: [20, 40] } },
+  // Round 330e [A142]: a demon's maximum health at level 60 = (base + perOwnerSta × your Stamina) × (1 + Fel Vitality). Public
+  // evidence notes (live realm, build 1.60.1.71139, 2026-11-29 … 12-01; maximum health against the owner's Stamina, exact fits):
+  // Sayaad 2020 + 2.302 × Stamina, Imp 1040 + 2.300 × Stamina (read as without Fel Vitality — ASSUMED). The Voidwalker has 1.400
+  // and the Sayaad 0.699 of a creature's health (level 30 sheets) → Voidwalker 2020 × 1.400 / 0.699 = 4046; the Felhunter was
+  // never measured — ASSUMED the Sayaad's. Patch of 2026-12-08: base health and health scaling of every pet +25% (user) →
+  // base × 1.25, 2.30 × 1.25 = 2.875 a point of Stamina.
+  petHealth: { perOwnerSta: 2.875, base: { imp: 1300, succubus: 2525, voidwalker: 5057, felhunter: 2525 } },
+  // Round 330e [A142]: the demons' utility spells at level 60 (Wowhead Forever spell pages and tooltips, 2026-12-09). cost = the
+  // demon's mana, cd = seconds. Improved Voidwalker raises threat / heal / absorb, Improved Felhunter the Tainted Blood value and
+  // the Devour Magic heal and cuts Spell Lock's cooldown, Improved Sayaad raises Soothing Kiss and the two durations.
+  petAbilities: {
+    torment:        { id: 11775, name: 'Torment',            pet: 'voidwalker', cost: 145, cd: 5,   threat: 600 },            // "Taunts the creature"; effect Threat 600
+    suffering:      { id: 17752, name: 'Suffering',          pet: 'voidwalker', cost: 600, cd: 120, threat: 600, radius: 10 }, // Rank 4: taunts all enemies within 10 yd; Threat 600
+    consumeShadows: { id: 17854, name: 'Consume Shadows',    pet: 'voidwalker', cost: 480, heal: 1969, duration: 10, outOfCombat: true },   // "Cannot be used while in combat"
+    // 2026-12-13 (user: "yes do those changes"): the December hotfixes (2026), "Healthstones, Mend Pet, Health Funnel, food,
+    // absorbs and item heals +25%" → the Sacrifice shield 1943 (tooltip value) × 1.25 = 2428.75 (the exact product, not rounded).
+    sacrifice:      { id: 19443, name: 'Sacrifice',          pet: 'voidwalker', absorb: 2428.75, duration: 30 },               // shield on you; "spellcasting will not be interrupted by damage" while it holds
+    taintedBlood:   { id: 19660, name: 'Tainted Blood',      pet: 'felhunter',  cost: 170, duration: 60, apLoss: 40, stacks: 5, apDuration: 10 },
+    devourMagic:    { id: 19736, name: 'Devour Magic',       pet: 'felhunter',  cost: 215, cd: 8, heal: 619 },                 // heals only "if an effect is devoured"
+    spellLock:      { id: 19647, name: 'Spell Lock',         pet: 'felhunter',  cost: 200, cd: 30, silence: 3, lockout: 8 },   // Rank 2
+    paranoia:       { id: 19480, name: 'Paranoia',           pet: 'felhunter',  passive: true, levels: 6 },                    // stealth detection only
+    soothingKiss:   { id: 11785, name: 'Soothing Kiss',      pet: 'succubus',   cost: 100, cd: 4, threat: -165 },              // Rank 4; effect Threat −165
+    seduction:      { id: 6358,  name: 'Seduction',          pet: 'succubus',   duration: 15, humanoidOnly: true },            // humanoids only, breaks on damage
+    lesserInvisibility: { id: 7870, name: 'Lesser Invisibility', pet: 'succubus', duration: 300, outOfCombat: true },
+  },
   // Pets are simulated as their own actors [A26]. Spells from Wowhead Forever; melee/mana are informed assumptions.
   pets: {
     // Mana regen (round 244, the user's pick "Imp regen from your Int"; a public combat-log study, level 30 pet panes and
@@ -260,6 +351,12 @@ WL.DEFAULT_CONFIG = {
     imp: {
       name: 'Imp', mana: 2000, mp5PerOwnerInt: 0.30,                // [A45] mana pool / regen = 30% of your Int as MP5
       spell: { key: 'firebolt', name: 'Firebolt', id: 11763, school: 'fire', base: 45.2, lvl: { base: 44, per: 0.6, from: 58, to: 63 }, coef: 0.571, cast: 2.0, cost: 115, range: 30, projectile: true },   // Effect Value 45 − 1 (round 42, SPELLVALUES.md)
+      // Round 330 [A139]: Fire Shield (Rank 5, 11771; Wowhead Forever: "Damage shield" Value 13, Fire, 165 mana, 3 min, 1.5 s
+      // GCD; Classic's rank 5 tooltip: 13 Fire damage). 13 Fire damage to the boss per landed melee hit on the tank,
+      // × (1 + Improved Imp) × the demon's multipliers; no spell power, no crit, no hit roll; partial resists. Up from the
+      // pull (cast before it); the Imp casts it again (165 of its mana, one 1.5 s GCD instead of a Firebolt) when it runs
+      // out, and first thing after a swap to the Imp. Only used with fight.fireShield on.
+      fireShield: { id: 11771, name: 'Fire Shield', school: 'fire', dmg: 13, cost: 165, duration: 180, gcd: 1.5 },
     },
     succubus: {
       name: 'Succubus', mana: 2000, mp5PerOwnerInt: 0.10,           // [A45] 10% of your Int as MP5 (round 244)
@@ -273,7 +370,7 @@ WL.DEFAULT_CONFIG = {
       // Round 42: miss / dodge / glancing / crit come from combat.petMelee (was a flat 85.5% land, no glancing).
       melee: { baseDps: 73.5, swing: 2.0, apPerSp: 0.1667, apPerDps: 14,
                inheritSpellCrit: true,                   // round 152 (user): crit = your spell crit, nothing of her own [A95]   // crit ×2; armor from boss armor − debuffs
-               range: 5 },                               // round 136 (user): her melee reaches 5 yards, the same as Lash of Pain. Data only: the fight engine never checks range [A78]
+               range: 5 },                               // round 136 (user): her melee reaches 5 yards, the same as Lash of Pain. Data only: your demon goes to the boss, its range is never checked [A78][A146]
     },
     felhunter: { name: 'Felhunter', mana: 2000, manaRegen: 8, melee: { baseDps: 40, swing: 2.0, apPerSp: 0.1667, apPerDps: 14, inheritSpellCrit: true } },   // round 152: your spell crit [A95]; regen: its share of your Int was never read (round 244 keeps 8 a second) [A45]
     // Round 244 (the user's pick "The small ones"; a public combat-log study, one set of level 30 sheets: LOW confidence): the
@@ -288,7 +385,9 @@ WL.DEFAULT_CONFIG = {
 // the page's gear mode. 'preBis' = every build fights in its own Pre-BiS gear (data/pre-bis-gear.js, engine/stats.js
 // WL.cfgFor). WL.DEFAULT_CONFIG itself has no gear mode, so the engine's own default stays the gear above (the tests use it);
 // the page, the shipped results and share links start from WL.pageDefaultConfig() (engine/settings-code.js).
-WL.PAGE_GEAR_MODE = 'preBis';
+// Round 334 (user: "now have a p1 bis gear preset in the sim as well and make that the default"): 'p1Bis' = every build in its
+// own Phase 1 BiS list, raid loot included (data/pre-bis-gear.js WL.P1_BIS_GEAR); rounds 211–333: 'preBis' (Realistic Pre-BiS).
+WL.PAGE_GEAR_MODE = 'p1Bis';
 
 // Round 212 (user: "change the default buffs & consumables to everything you'd have in an ideal phase 1 scenario"; the
 // user's answers: Mana Spring Totem on, Wizard Oil instead of Brilliant Wizard Oil — "brilliant wizard oil is phase 4, add
@@ -298,7 +397,7 @@ WL.PAGE_GEAR_MODE = 'preBis';
 // Kreeg's Stout (Dire Maul), the Atiesh auras (Naxxramas). Food: Baked Salmon (+28; round 237, was Nightfin Soup +22). [A118]
 WL.PAGE_BUFFS_ON = ['arcaneIntellect', 'markOfTheWild', 'fortitude', 'divineSpirit', 'blessingOfKings', 'concentrationAura', 'blessingOfWisdom',
   'manaSpring', 'restorativeTotems', 'moonkinAura'];
-WL.PAGE_CONSUMABLES_ON = ['flaskSupremePower', 'greaterArcaneElixir', 'shadowPower', 'firePower', 'elixirOwl', 'elixirSages', 'greaterMageblood',
+WL.PAGE_CONSUMABLES_ON = ['flaskSupremePower', 'greaterArcaneElixir', 'shadowPower', 'firePower', 'elixirMongoose', 'greaterMageblood',   // 2026-12-12: Mongoose (Xn: the crit elixir default; Owl / Sages add nothing more under Arcane Intellect / Divine Spirit)
   'bakedSalmon', 'buildOil', 'wizardOil', 'majorSpellblasting', 'demonicRune'];
 // The page's default settings from a copy of WL.DEFAULT_CONFIG (changed in place and returned): its gear mode, raid buffs
 // and consumables. Used by the page (WL.pageDefaultConfig), the Web Workers (pageGear jobs) and the tools that make the

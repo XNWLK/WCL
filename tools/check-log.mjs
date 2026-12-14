@@ -8,6 +8,7 @@ import { makeApi, ApiError, OVERVIEW_QUERY, EVENTS_QUERY } from '../js/api.js';
 import { loadReport, loadRecords as loadRecordsWith } from '../js/report.js';
 import { buildRecord } from '../js/record.js';
 import * as spellData from '../js/spells.js';
+import { buffsFrom } from '../js/buffs.js';
 
 // without the raid's debuffs, which have their own checks
 const loadRecords = (api, rep, fights, id, onProgress) => loadRecordsWith(api, rep, fights, id, onProgress, { ...spellData, DEBUFF_IDS: [] });
@@ -325,6 +326,7 @@ const actors = [
   { id: 22, gameID: 999, name: 'Odd', type: 'Pet', subType: 'Pet', petOwner: 1 },
   { id: 50, gameID: 11502, name: 'Ragnaros', type: 'NPC', subType: 'Boss' },
   { id: 51, gameID: 11503, name: 'Son of Flame', type: 'NPC', subType: 'NPC' },
+  { id: 52, gameID: 11504, name: 'Ragnaros', type: 'NPC', subType: 'NPC' },   // a copy of the boss (Hyjal: Anara Chillwind's images)
   { id: 60, gameID: 9001, name: 'First Boss', type: 'NPC', subType: 'Boss' },
   { id: 61, gameID: 9002, name: 'Second Boss', type: 'NPC', subType: 'Boss' },
   { id: 70, gameID: 1, name: '__proto__', type: 'NPC', subType: 'constructor' },
@@ -615,10 +617,32 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   same(r.auras.list.map((a) => [a.id, a.share, a.atPull, a.stacks]).sort((a, b) => a[0] - b[0]), [[1, 1, true, 1], [2, 0.25, true, 1], [3, 1, true, 5], [5, 0.5, false, 3], [6, 0.967, true, 1], [7, 1, true, 1], [8, 1, true, 1]], 'share, at the pull, stacks');
   same(r.auras.list.find((a) => a.id === 1).name, 'Full', 'aura name');
   r = rec({ buffs: [bf(at(15), 'removebuff', 2)] });
-  same([r.auras, r.weapon], [{ known: false, at: null, list: [{ id: 2, name: '', share: 0.25, atPull: true, stacks: 1 }] }, { temporaryEnchant: null, permanentEnchant: null }], 'no combatant info');
-  same(rec({ combatant: [comb(at(0), [])] }).auras, { known: true, at: 'pull', list: [] }, 'no buffs at all is known');
-  same([rec({ combatant: [comb(at(0), undefined)] }).auras, rec({ combatant: [comb(at(0), 'x')] }).auras.known], [{ known: false, at: null, list: [] }, false], 'combatant info without a list');
+  same([r.auras, r.weapon], [{ known: false, at: null, list: [{ id: 2, name: '', share: 0.25, atPull: true, stacks: 1 }], others: true }, { temporaryEnchant: null, permanentEnchant: null }], 'no combatant info');
+  same(rec({ combatant: [comb(at(0), [])] }).auras, { known: true, at: 'pull', list: [], others: null }, 'no buffs at all is known');
+  same([rec({ combatant: [comb(at(0), undefined)] }).auras, rec({ combatant: [comb(at(0), 'x')] }).auras.known], [{ known: false, at: null, list: [], others: null }, false], 'combatant info without a list');
   ok(rec({ combatant: [comb(at(0), [A(1, '__proto__'), A('x', 'y'), null, 5, { ability: 2, stacks: 'many' }])] }).auras.list.length === 2, 'odd auras');
+  { // Forever: only the player's own auras in the log (the real Hyjal report): the raid's buffs are not seen, not missing
+    const own = (ability, name) => ({ source: 1, ability, stacks: 1, name });
+    const alone = rec({ combatant: [comb(at(0), [own(17628, 'Supreme Power'), own(11474, 'Shadow Power'), own(1249520, 'Well Fed')])], buffs: [{ ...bf(at(5), 'applybuff', 17941), sourceID: 1 }, { ...bf(at(9), 'removebuff', 17941), sourceID: 1 }] });
+    same(alone.auras.others, false, 'only own buffs in the log: others not seen');
+    same(alone.auras.inReport, [], 'none of them in this report');
+    const inRep = (l) => ({ ...alone, auras: { ...alone.auras, inReport: l } });
+    const b = buffsFrom(inRep([{ id: 23028, name: 'Arcane Brilliance' }, { id: 21850, name: 'Gift of the Wild' }, { id: 25898, name: 'Greater Blessing of Kings' }, { id: 0, name: 'Moonkin Aura' }]));
+    ok(b.othersSeen === false && ['arcaneIntellect', 'markOfTheWild', 'blessingOfKings', 'moonkinAura'].every((k) => b.buffs.includes(k)) && !b.off.includes('Arcane Intellect / Brilliance'), 'the raid buffs the report shows: ' + b.buffs);
+    ok(!['manaSpring', 'restorativeTotems', 'concentrationAura', 'blessingOfWisdom', 'divineSpirit', 'fortitude'].some((k) => b.buffs.includes(k)) && b.notes.some((n) => /No sign of these in this report.*Mana Spring Totem/.test(n)), 'the others stay off, said so: ' + b.buffs);
+    ok(buffsFrom(alone).buffs.length === 0, 'nothing of them in the report: none');
+    { // and the record finds them in the report's list of abilities
+      const rep2 = { ...rep, abilities: new Map([...rep.abilities, [23028, { id: 23028, name: 'Arcane Brilliance' }], [24907, { id: 24907, name: 'Moonkin Aura' }], [10497, { id: 10497, name: 'Mana Spring Totem' }]]) };
+      const r2 = buildRecord(rep2, B, player, { combatant: [comb(at(0), [own(17628, 'Supreme Power'), own(11474, 'Shadow Power')])] });
+      same(r2.auras.inReport.map((a) => a.id).sort((x, y) => x - y), [10497, 23028, 24907], 'raid buffs in the report\'s abilities');
+      ok(['arcaneIntellect', 'moonkinAura', 'manaSpring', 'restorativeTotems'].every((k) => buffsFrom(r2).buffs.includes(k)), 'switched on from there');
+    }
+    ok(b.consumables.includes('flaskSupremePower') && b.consumables.includes('shadowPower') && b.notes.some((n) => /other players are not in this log/.test(n)), 'consumables still from the log, and said so');
+    const seen = buffsFrom(rec({ combatant: [comb(at(0), [own(17628, 'Supreme Power'), A(10157, 'Arcane Intellect')])] }));
+    ok(seen.othersSeen === true && seen.buffs.includes('arcaneIntellect') && !seen.buffs.includes('markOfTheWild'), 'others seen: only what the log shows');
+    const five = buffsFrom({ ...alone, size: 5 });
+    ok(five.othersSeen === false && !five.buffs.length && five.notes.some((n) => /none are counted/.test(n)), 'a group of 5 without others\' buffs: none counted');
+  }
   // a dungeon run: the list comes once, at the first boss pull or at the run's start
   const [one, two] = [rep.fights[2], rep.fights[3]];
   const run = [bf(205000, 'applybuff', 10), bf(252000, 'removebuff', 2), bf(260000, 'applybuff', 11), bf(285000, 'removebuff', 11), bf(285000, 'applybuff', 12), bf(290000, 'removebuff', 3), bf(325000, 'removebuff', 1), bf(310000, 'applybuff', 13), bf(390000, 'removebuff', 12), bf(150000, 'applybuff', 14), bf(298000, 'removebuff', 15)];
@@ -643,14 +667,26 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   same(r.used, [{ id: 777, name: '__proto__', t: -2 }, { id: 28200, name: 'Trinket', t: 1 }, { id: 16666, name: '', t: 6 }], 'items used');
   same(rec({}).used, [], 'nothing used');
 }
+{ // an item's effect named by the effect: the sim's row of the item (real Hyjal log: Grounded Electroshock of Bolt's Charged Eyeball)
+  const r = rec({ damage: [hit(2, 1315996, 60, { abilityGameID: 1315996 }), hit(3, 99999, 5)] });
+  same(r.dmg.map((d) => d.key), ['trinket:280032', 'other:99999'], 'item effect keyed like the sim\'s item row');
+  ok(r.totals.byKey['trinket:280032'] && r.totals.byKey['trinket:280032'].dmg === 60, 'and counted there');
+}
 { // debuffs on the boss
   const d = (t, type, id, source, more) => ev(t, type + 'debuff', id, { sourceID: source, ...more });
   const of = (bossDebuffs, debuffIds) => rec({ bossDebuffs, debuffIds, damage: [hit(1, 11661, 10)] });
   let r = of([d(0, 'apply', 11722, 2), d(30, 'remove', 11722, 2), d(20, 'apply', 17800, 1), d(50, 'remove', 17800, 1), d(6, 'refresh', 22959, 3), d(36, 'remove', 22959, 3), d(12, 'remove', 100, 3), d(0, 'apply', 101, 20), d(0, 'apply', 102, 3, { targetID: 51 }), d(0, 'apply', 103, 3, { targetInstance: 2 })], [11722]);
   r.bossDebuffs.list.sort((a, b) => a.id - b.id);
+  same(r.bossDebuffs.list.map((x) => [x.id, x.sources, x.replaced]), [[100, [{ id: 3, share: 0.2 }], []], [101, [{ id: 20, share: 1 }], []], [11722, [{ id: 2, share: 0.5 }], []], [17800, [{ id: 1, share: 0.5 }], []], [22959, [{ id: 3, share: 0.6 }], []]], 'debuffs on the boss by source');
+  for (const x of r.bossDebuffs.list) { delete x.sources; delete x.replaced; }
   same(r.bossDebuffs, { known: true, list: [{ id: 100, name: '', share: 0.2, mine: false, other: true }, { id: 101, name: '', share: 1, mine: true, other: false }, { id: 11722, name: 'Curse of the Elements', share: 0.5, mine: false, other: true }, { id: 17800, name: '', share: 0.5, mine: true, other: false }, { id: 22959, name: '', share: 0.6, mine: false, other: true }] }, 'debuffs on the boss');
   same(r.otherCoe, true, 'another Curse of the Elements seen there');
-  same(of([d(0, 'apply', 17800, 2), d(10, 'apply', 17800, 1), d(30, 'remove', 17800, 2), d(45, 'remove', 17800, 1), d(50, 'apply', 17800, 3)], [17800]).bossDebuffs.list, [{ id: 17800, name: '', share: 0.917, mine: true, other: true }], 'union of two sources');
+  same(of([d(0, 'apply', 17800, 2), d(10, 'apply', 17800, 1), d(30, 'remove', 17800, 2), d(45, 'remove', 17800, 1), d(50, 'apply', 17800, 3)], [17800]).bossDebuffs.list, [{ id: 17800, name: '', share: 0.917, mine: true, other: true, sources: [{ id: 1, share: 0.583 }, { id: 2, share: 0.5 }, { id: 3, share: 0.167 }], replaced: [] }], 'union of two sources');
+  // the real Hyjal log, fight 1: the player's Curse of the Elements at 0.3 s, another Warlock's at 0.9 s took it off
+  const coe = of([d(0.3, 'apply', 1311680, 1), d(0.9, 'remove', 1311680, 1), d(0.9, 'apply', 1311680, 2), d(59, 'remove', 1311680, 2)], [1311680]).bossDebuffs.list[0];
+  same([coe.share, coe.mine, coe.other, coe.sources, coe.replaced], [0.978, true, true, [{ id: 2, share: 0.968 }, { id: 1, share: 0.01 }], [0.9]], 'another\'s curse replaced the player\'s: by source, and when');
+  same(of([d(0.3, 'apply', 1311680, 1), d(20, 'remove', 1311680, 1), d(25, 'apply', 1311680, 2)], [1311680]).bossDebuffs.list[0].replaced, [], 'taken off without another one coming: not replaced');
+  same(of([d(0.3, 'apply', 11722, 1), d(5, 'remove', 11722, 1), d(5, 'apply', 1311680, 2)], [11722, 1311680]).bossDebuffs.list.find((x) => x.id === 11722).replaced, [5], 'replaced by another rank of the same curse');
   // one debuff that several players keep up: it comes off once, whoever is named
   same(of([d(0, 'apply', 22959, 3), { ...d(5, 'apply', 22959, 2), type: 'applydebuffstack', stack: 2 }, d(10, 'refresh', 22959, 2), d(30, 'remove', 22959, 2)], []).bossDebuffs.list.map((x) => x.share), [0.5], 'shared debuff');
   same([of([], []).bossDebuffs, rec({}).bossDebuffs, rec({ bossDebuffs: null }).bossDebuffs], [{ known: true, list: [] }, { known: false, list: [] }, { known: false, list: [] }], 'known or not');
@@ -672,6 +708,10 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
   const r3 = rec({ damage: [e(1, 11661, 51, first)] }, unnamed);
   ok(r3.bosses[0].id === 51 && r3.warnings.some((w) => /does not say who the boss is/.test(w)), 'guessed boss is called a guess');
   same(rec({}, { ...B, enemies: [NPC(51)], name: 'son of flame' }).bosses, [{ id: 51, name: 'Son of Flame' }], 'boss by name');
+  // Hyjal, Sylvestris Dusksong: the Boss-type enemy is her mount, she herself is an NPC named like the fight
+  same(rec({}, { ...B, enemies: [NPC(50), NPC(51)], name: 'Son of Flame' }).bosses.map((b) => b.id), [50, 51], 'the enemy named like the fight is a boss next to the Boss-type one');
+  same(rec({}, { ...B, enemies: [NPC(50), NPC(51)] }).bosses.map((b) => b.id), [50], 'an add is no boss');
+  same(rec({}, { ...B, enemies: [NPC(50), NPC(51), NPC(52)], name: 'ragnaros' }).bosses.map((b) => b.id), [50], 'copies of a boss are no bosses');
 }
 { // odd events never crash
   const odd = [null, 5, 'x', [], {}, { type: 'cast' }, { timestamp: 'x', type: 'cast' }, { timestamp: at(1), type: 5 }, { timestamp: at(1), type: 'empowerstart', sourceID: 1 }, { timestamp: at(1), type: 'cast' }, { timestamp: at(1), type: 'cast', sourceID: 1 }, { timestamp: at(1), type: 'damage', sourceID: 1, amount: 'lots', target: { id: 50 } }, { timestamp: at(1), type: 'applydebuff', sourceID: 1 }, { timestamp: at(1), type: 'applybuff', targetID: 1 }, { timestamp: at(1), type: 'death' }, { timestamp: NaN, type: 'cast' }, { timestamp: at(1), type: 'combatantinfo', sourceID: 1, gear: 5, auras: {}, talents: 'x' }, JSON.parse('{"timestamp":101000,"type":"cast","sourceID":1,"__proto__":{"polluted":3},"abilityGameID":1e300}'), { timestamp: at(2), type: 'cast', sourceID: 1, classResources: 5 }, { timestamp: at(2), type: 'cast', sourceID: 1, classResources: [null, { type: 0 }] }, { timestamp: at(2), type: 'cast', sourceID: 1, abilityGameID: 11661, classResources: { type: 0, amount: 5 } }];
@@ -887,7 +927,7 @@ const night = [
   const api = raid(lines);
   const out = await withIds(api, [11722, 17800, 17800, 'x', -1, null]);
   same(out.map((r) => r.bossDebuffs), [
-    { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: false, other: true }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: true, other: false }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 0.5, mine: false, other: true }] },
+    { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: false, other: true, sources: [{ id: 2, share: 1 }], replaced: [] }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 1, mine: true, other: false, sources: [{ id: 1, share: 1 }], replaced: [] }] }, { known: true, list: [{ id: 11722, name: 'Curse of the Elements', share: 0.5, mine: false, other: true, sources: [{ id: 3, share: 0.5 }], replaced: [] }] },
   ], 'raid debuffs of every fight');
   const asked = api.log.filter((q) => q.filterExpression);
   same(asked.map((q) => [q.dataType, q.hostilityType, q.sourceID, q.filterExpression, q.fightIDs]), [['Debuffs', 'Enemies', undefined, 'ability.id in (11722, 17800)', [2, 3]]], 'one request for all fights');
@@ -925,7 +965,7 @@ const night = [
   const buffLine = (ts, type, id) => ({ timestamp: ts, type, sourceID: 3, targetID: 1, abilityGameID: id, fight: 3 });
   const runApi = eventApi([...night, { timestamp: 200000, type: 'combatantinfo', sourceID: 1, fight: 3, gear: [], auras: [{ ability: 41, name: 'Kept' }, { ability: 42, name: 'Lost' }] }, buffLine(270000, 'removebuff', 42), buffLine(230000, 'applybuff', 43), buffLine(60000, 'applybuff', 44)]);
   const [last] = await loadRecords(runApi, rep, [rep.fights[3]], 1);
-  same(last.auras, { known: true, at: 'run', list: [{ id: 43, name: '', share: 1, atPull: true, stacks: 1 }, { id: 41, name: 'Kept', share: 1, atPull: true, stacks: 1 }].sort((a, b) => a.id - b.id) }, 'auras of a later pull alone');
+  same(last.auras, { known: true, at: 'run', list: [{ id: 43, name: '', share: 1, atPull: true, stacks: 1 }, { id: 41, name: 'Kept', share: 1, atPull: true, stacks: 1 }].sort((a, b) => a.id - b.id), others: true }, 'auras of a later pull alone');
   same(runApi.log.filter((q) => q.startTime === 195000).map((q) => q.dataType).sort(), ['Buffs', 'CombatantInfo'], 'only buffs and gear from the start of the run');
 }
 

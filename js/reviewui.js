@@ -1,7 +1,7 @@
 // One fight as tabs (overview, timeline, DoTs and cooldowns, spells, opener, mana, what if, compare) and the raid's tabs.
 // Everything is built when it is first looked at. Text of a log goes in as text nodes; a missing part is left out or says why.
-import { el, clock, num, pctText, dpsText, spellName, icon, resultTag, raidView, th, td } from './ui.js';
-import { lineChart, barRows, deltaRows, strips, heatTable, legendOf, hbar, compact } from './charts.js';
+import { el, clock, num, pctText, dpsText, spellName, icon, resultTag, raidView, th, td, pullsOf, pullText } from './ui.js';
+import { lineChart, barRows, deltaRows, strips, heatTable, legendOf, hbar, compact, colHead } from './charts.js';
 import { spellLabel } from './timeline.js';
 
 const fin = function (x) { return typeof x === 'number' && isFinite(x); };
@@ -125,13 +125,13 @@ const TABS = [['overview', 'Overview'], ['timeline', 'Timeline'], ['dots', 'DoTs
 // returns { root, update(), say() (the sim's line only), goTo(moment) }
 export function fightView(x, o) {
   const r = x.record, root = document.createDocumentFragment(), compared = x.simState !== 'none';
-  const status = el('p', { className: 'hint simline' }), tiles = el('div', { className: 'tiles' }), copied = el('div', { className: 'copied', role: 'status' });
+  const status = el('p', { className: 'hint simline' }), tiles = el('div', { className: 'tiles' }), copied = el('div', { className: 'copied', role: 'status' }), addsNote = el('p', { className: 'hint addsnote' });
   const head = el('div', { className: 'panel' });
   const linkBtn = el('button', { type: 'button', className: 'quiet' }, 'Copy a link to this fight'), textBtn = el('button', { type: 'button', className: 'quiet' }, 'Copy the review as text');
   linkBtn.addEventListener('click', function () { const t = o.link(); if (t) copy(t, copied, 'Link copied.'); });
   textBtn.addEventListener('click', function () { const t = o.text(); if (t) copy(t, copied, 'Review copied.'); });
   head.append(el('div', { className: 'fighthead' }, el('h2', { id: 'fightTitle', tabIndex: -1 }, r.name), ' ', resultTag(r),
-    ' ', el('span', { className: 'hint' }, r.player && r.player.name ? r.player.name : '')), tiles);
+    ' ', el('span', { className: 'hint' }, r.player && r.player.name ? r.player.name : '')), tiles, addsNote);
   if (compared || x.simText) head.append(status);
   const isCastNote = function (n) { return /^This log holds no casts/.test(n); };          // said at the top instead of in the notes
   if (r.noCasts) head.append(el('p', { className: 'notice castnote' }, list(x.ev.notes).find(isCastNote) || 'This log holds no casts for this fight, so your casting cannot be judged.'));
@@ -168,11 +168,14 @@ export function fightView(x, o) {
   function update() {
     const ev = x.ev, done = compared && !!x.sim, soon = x.simState === 'wait' ? '…' : '-';
     tiles.replaceChildren(tile(num(ev.dps), 'DPS, pet included', true));
+    const adds = done && !!ev.pctNote && fin(ev.bossPct);                  // a fight with adds: the share on the boss alone is the fairer one
     if (compared) {
-      tiles.append(tile(done && pctText(ev.pct) || soon, 'of the sim' + (done && ev.simDps > 0 ? ' (' + num(ev.simDps) + ' DPS)' : '')));
-      tiles.append(tile(done && pctText(ev.better) || soon, 'of the sim fights beaten'));
+      tiles.append(tile(done && pctText(ev.pct) || soon, 'of the sim' + (done && ev.simDps > 0 ? ' (' + num(ev.simDps) + ' DPS)' : '') + (adds ? ', adds counted' : '')));
+      if (adds) tiles.append(tile(pctText(ev.bossPct), 'of the sim, on the boss alone' + (fin(ev.bossDps) ? ' (' + num(ev.bossDps) + ' DPS)' : '')));
+      tiles.append(tile(done && pctText(ev.better) || soon, 'of the sim fights beaten' + (done && ev.betterOf === 'boss' ? ', boss damage alone' : '')));
     }
     tiles.append(tile(clock(r.dur), r.kill ? 'until the kill' : r.encounterID > 0 ? 'until the wipe' : 'long'));
+    addsNote.textContent = adds ? ev.pctNote : '';
     linkBtn.hidden = !o.link(); textBtn.hidden = !o.text();
     say();
     TABS.forEach(function (t) { dirty[t[0]] = true; });
@@ -258,8 +261,11 @@ function luckBox(c) {
   const x = c.x, A = x.A, box = el('div');
   const sp = A && A.split;
   if (sp && fin(sp.you)) {
-    const rows = [{ label: 'You', value: sp.you, text: num(sp.you), cls: 'you' }];
-    if (fin(sp.replay)) rows.push({ label: 'Your casts, average luck', value: sp.replay, text: num(sp.replay), cls: 'you faint' });
+    // with adds the replay plays your casts on the main target only: then your damage on it alone stands next to it
+    const rp = x.review && x.review.replay, on = rp && rp.ok && fin(rp.youBossDps) && rp.left && rp.left.casts > 0 ? (rp.target && rp.target.name ? String(rp.target.name) : 'the main target') : '';
+    const rows = [{ label: on ? 'You, all targets' : 'You', value: sp.you, text: num(sp.you), cls: 'you' }];
+    if (on) rows.push({ label: 'You, on ' + on + ' alone', value: rp.youBossDps, text: num(rp.youBossDps), cls: 'you' });
+    if (fin(sp.replay)) rows.push({ label: on ? 'Your casts on ' + on + ', average luck' : 'Your casts, average luck', value: sp.replay, text: num(sp.replay), cls: 'you faint' });
     if (fin(sp.sim)) rows.push({ label: 'The sim', value: sp.sim, text: num(sp.sim), cls: 'sim' });
     box.append(barRows(rows));
     if (sp.text) box.append(el('p', null, sp.text));
@@ -369,19 +375,21 @@ function betweenCasts(c) {
 function dotsTab(c) {
   const x = c.x, A = x.A, dur = x.record.dur, out = [];
   if (!A) return [panel('DoTs and cooldowns', hint('This part could not be made for this fight.'))];
-  const dots = list(A.dots), withSim = !!x.sim;
+  const dots = list(A.dots), withSim = !!x.sim, win = x.ev && x.ev.dotWindow, part = !!(win && !win.full && has(win.spans));
   if (dots.length) {
     const box = [];
-    const rows = dots.slice(0, 8).map(function (d) {
+    if (part && win.why) box.push(el('p', { className: 'hint dotwhy' }, String(win.why)));
+    const rows = (part ? [{ name: 'Time judged', cls: 'judged', intervals: win.spans.filter(function (v) { return fin(v[0]) && fin(v[1]); }).map(function (v) { return { start: v[0], end: v[1] }; }), points: [] }] : []).concat(dots.slice(0, 8).map(function (d) {
       // the times it really was on the boss, as the log has them
       return { name: c.name(d.key, d.name), cls: groupCls(d.key, c.spells), intervals: list(d.intervals).filter(function (v) { return fin(v.start) && fin(v.end); }), points: list(d.applications).filter(function (a) { return a.lostTicks > 0; }).map(function (a) { return { t: a.t, cls: 'lostfill', line: true }; }) };
-    }).filter(function (q) { return q.intervals.length; });
+    })).filter(function (q) { return q.intervals.length; });
     if (rows.length) {
-      box.push(strips({ dur: dur, rows: rows, text: 'When each DoT was on the boss. The same numbers are in the table below.' }));
-      if (rows.some(function (q) { return q.points.length; })) box.push(legendOf([['tick', 'lostfill', 'Cast again too early, ticks lost']]));
+      box.push(strips({ dur: dur, rows: rows, text: 'When each DoT was on the boss' + (part ? ', and the time they are judged in' : '') + '. The same numbers are in the table below.' }));
+      const keys = (part ? [['box', 'judged', 'Time judged']] : []).concat(rows.some(function (q) { return q.points.length; }) ? [['tick', 'lostfill', 'Cast again too early, ticks lost']] : []);
+      if (keys.length) box.push(legendOf(keys));
     }
-    const anyAdds = dots.some(function (d) { return d.castsAdds > 0; });
-    box.push(table([['DoT'], ['Up', 1]].concat(withSim ? [['Sim', 1]] : [], [['First', 1], ['Casts on it', 1]], anyAdds ? [['On adds', 1]] : [], [['Ticks lost', 1], ['Resisted', 1]]), dots.map(function (d) {
+    const anyAdds = dots.some(function (d) { return d.castsAdds > 0; }), judged = dots.some(function (d) { return fin(d.judgedUptime); });
+    box.push(table([['DoT'], [judged ? 'Up, whole fight' : 'Up', 1]].concat(judged ? [['Up, time judged', 1]] : [], withSim ? [['Sim', 1]] : [], [['First', 1], ['Casts on it', 1]], anyAdds ? [['On adds', 1]] : [], [['Ticks lost', 1], ['Resisted', 1]]), dots.map(function (d) {
       const lost = d.lostTicks > 0, early = list(d.applications).filter(function (a) { return a.lostTicks > 0; });
       const lostCell = td('', lost ? 'warn' : '');
       if (early.length) {
@@ -390,8 +398,19 @@ function dotsTab(c) {
         b.addEventListener('click', function () { c.goTo({ title: c.name(d.key, d.name) + ' cast again too early', times: early.map(function (a) { return a.t; }) }); });
         lostCell.append(b);
       } else lostCell.append(one(d.lostTicks));
-      return el('tr', null, el('th', { scope: 'row' }, icon(d.key, c.spells), c.name(d.key, d.name)), td(share(d.uptime)), withSim ? td(share(d.simUptime)) : null, td(at(d.first)), td(one(d.casts)), anyAdds ? td(one(d.castsAdds)) : null, lostCell, td(one(d.resists)));
+      return el('tr', null, el('th', { scope: 'row' }, icon(d.key, c.spells), c.name(d.key, d.name)), td(share(d.uptime)), judged ? td(share(d.judgedUptime)) : null, withSim ? td(share(d.simUptime)) : null, td(at(d.first)), td(one(d.casts)), anyAdds ? td(one(d.castsAdds)) : null, lostCell, td(one(d.resists)));
     })));
+    // several bosses: how long each one had it
+    const per = dots.filter(function (d) { return has(d.bosses); });
+    if (per.length) box.push(el('h3', null, 'On each boss'), bullets(per.map(function (d) {
+      return c.name(d.key, d.name) + ': ' + d.bosses.map(function (b) { return String(b.name) + ' ' + share(b.uptime); }).join(', ');
+    })));
+    const amp = dots.filter(function (d) { return d.amplified > 0; });
+    if (amp.length) box.push(hint(amp.map(function (d) { return c.name(d.key, d.name) + ' cast again right after Amplify Curse ' + (d.amplified === 1 ? 'once' : d.amplified + ' times'); }).join('; ') + ': on purpose, so not counted as too early.'));
+    const coe = x.ev && x.ev.coe, coeText = [];
+    if (coe && fin(coe.other) && coe.other > 0) coeText.push('Another Warlock\'s Curse of the Elements was on the boss for ' + share(coe.other) + ' of the fight' + (coe.twice ? ', and yours as well: one of you can keep it up for both.' : '; yours is not needed then.'));
+    if (coe && has(coe.replaced)) coeText.push('Yours was taken off by theirs ' + (coe.replaced.length === 1 ? 'at ' + clock(coe.replaced[0], true) : coe.replaced.length + ' times (first at ' + clock(coe.replaced[0], true) + ')') + '.');
+    if (coeText.length) box.push(el('p', { className: 'hint' }, coeText.join(' ')));
     const all = dots.filter(function (d) { return has(d.applications); });
     if (all.length) box.push(fold('apps', 'Every time one landed on the boss', table([['When', 1], ['DoT'], ['Left on it', 1], ['Ticks lost', 1]], [].concat.apply([], all.map(function (d) {
       return d.applications.slice(0, 60).map(function (a) { return { t: a.t, row: el('tr', null, td(clock(a.t, true)), el('td', null, c.name(d.key, d.name)), td(fin(a.left) && a.left > 0 ? secs(a.left) : '-'), td(a.lostTicks > 0 ? one(a.lostTicks) : '-', a.lostTicks > 0 ? 'warn' : '')) }; });
@@ -481,7 +500,9 @@ function openerTab(c) {
     body.push(el('tr', null, a ? td(clock(a.t, true)) : el('td'), a ? el('td', stopped(a) ? { className: 'warntext' } : null, icon(a.key, c.spells), c.name(a.key, a.name) + (stopped(a) ? ' (stopped)' : '')) : el('td'),
       sim.length ? b ? td(clock(b.t, true)) : el('td') : null, sim.length ? b ? el('td', null, icon(b.key, c.spells), c.name(b.key, b.name)) : el('td') : null));
   }
-  return [panel('Opener: the first 20 seconds', lanes, legendOf([['box', 'c-shadow', 'Shadow'], ['box', 'c-fire', 'Fire'], ['box', 'c-support', 'Curses and other spells'], ['box', 'c-other', 'Other']]),
+  const op1 = x.ev && x.ev.opener, first = op1 && fin(op1.first) ? op1.first : you.length ? you[0].t : null;
+  const start = fin(first) ? el('p', null, 'Your first cast: ' + clock(first, true) + ' after the pull' + (op1 && op1.late ? '. Waiting for the tank is normal in a raid; the time before it is counted on its own, not as a gap.' : '.')) : null;
+  return [panel('Opener: the first 20 seconds', start, lanes, legendOf([['box', 'c-shadow', 'Shadow'], ['box', 'c-fire', 'Fire'], ['box', 'c-support', 'Curses and other spells'], ['box', 'c-other', 'Other']]),
     table([['', 1], ['You']].concat(sim.length ? [['', 1], ['The sim (one fight)']] : []), body),
     sim.length ? hint('The sim shows one of its fights. Another order can be as good; big differences are worth a look.') : c.compared ? hint(waitText(x)) : null)];
 }
@@ -649,7 +670,7 @@ export function raidTabs(o) {
     work: function () { return workList(o, ready); },
     heat: function () {
       const cols = matrix.cols, find = function (k) { return o.list.find(function (x) { return x.record.uid === cols[k].uid; }); };
-      return [hint('DPS lost to each problem (estimates). Click a number for that fight.'), heatTable({ corner: 'Problem', rows: matrix.rows.map(function (q) { return q.title; }), cols: cols.map(function (q) { return short(q.name, 18); }), cells: matrix.cells, fmt: function (v) { return v > 0 ? dpsText(v) : '0'; },
+      return [hint('DPS lost to each problem (estimates). Click a number for that fight.'), heatTable({ corner: 'Problem', rows: matrix.rows.map(function (q) { return q.title; }), cols: cols.map(function (q) { return colOf(o.list, q.uid, q.name); }), cells: matrix.cells, fmt: function (v) { return v > 0 ? dpsText(v) : '0'; },
         on: o.current ? cols.findIndex(function (q) { return q.uid === o.current.record.uid; }) : -1, onCell: function (r, k) { const x = find(k); if (x) o.onPick(x); } })];
     },
     scores: function () { return scoreTable(o, R); }
@@ -683,9 +704,19 @@ function workList(o, ready) {
 }
 
 function scoreTable(o, R) {
-  // one row per score, one column per fight
-  const rows = R.scores;
-  return [table([['Score'], ['All', 1]].concat(o.list.map(function (x) { return [short(x.record.name, 18), 1]; })), rows.map(function (q) {
+  // one row per score, one column per fight; a score no fight has (no demon, say) is left out
+  const rows = list(R.scores).filter(function (q) { return fin(q.score) || list(q.list).some(function (z) { return fin(z.score); }); });
+  const on = o.current ? o.current.record.uid : null;
+  const head = el('tr', null, el('th', { scope: 'col' }, 'Score'), el('th', { scope: 'col', className: 'num' }, 'All'));
+  o.list.forEach(function (x) { head.append(colHead(colOf(o.list, x.record.uid, x.record.name), x.record.uid === on)); });
+  return [el('div', { className: 'scroll' }, el('table', { className: 'fighttable' }, el('thead', null, head), el.apply(null, ['tbody', null].concat(rows.map(function (q) {
     return el.apply(null, ['tr', null, el('th', { scope: 'row' }, q.title), td(one(fin(q.score) ? Math.round(q.score) : null))].concat(o.list.map(function (x) { const v = list(q.list).find(function (z) { return z.uid === x.record.uid; }); return td(v && fin(v.score) ? String(Math.round(v.score)) : '-'); })));
-  }))];
+  }))))), rows.length < list(R.scores).length ? hint('Scores no fight has are left out.') : null];
+}
+
+// The column of one fight in the raid's tables: its name, which pull of that boss, and whether it was a wipe.
+function colOf(all, uid, name) {
+  const pulls = pullsOf(all.map(function (x) { return x.record; })), x = all.find(function (y) { return y.record.uid === uid; });
+  const pull = pullText(pulls.get(uid)), wipe = !!x && x.record.encounterID > 0 && !x.record.kill;
+  return { name: name || (x && x.record.name) || 'Fight', note: [pull, wipe ? 'wipe' : ''].filter(Boolean).join(', '), wipe: wipe };
 }
