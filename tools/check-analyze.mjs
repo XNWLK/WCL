@@ -232,6 +232,9 @@ step('where you and the sim parted: luck and play, only beyond their noise', () 
   assert(near(one.split.you, 360) && near(one.split.luck, 20) && near(one.split.play, 160) && one.split.target === 'Ragnaros' && one.split.away === 40 && one.split.text.startsWith('On Ragnaros alone you did 360 DPS') && one.split.text.includes('within normal luck') && one.split.text.includes('40.0 s you spent on other enemies') && one.split.text.includes('no mistake when they had to die'), one.split);
   assert(one.split.playClear === null && !one.split.reasons.some(t => /counts like damage on the boss/.test(t)) && !/could not be played/.test(one.split.text) && !/what was cast and when/.test(one.split.text), one.split);
   const all = run(340, { noise: { luckSd: 15, playSd: 12, n: 50 } }, adds); assert(near(all.split.you, 400) && all.split.target === null && all.split.reasons.some(t => /counts like damage on the boss/.test(t)), 'without a one-target replay: as before');
+  const longNote = 'Your DoT ticks (without crits) were 5% bigger than the sim\'s: spell power or a buff the sim does not know (gear, a world buff, another player\'s buff). That makes about 34 DPS of the difference, and it is not luck.';
+  const ln = run(300, { cautions: [longNote], noise: { luckSd: 15, playSd: 12, n: 50 } }); assert(ln.split.reasons[0] === longNote && ln.split.text.includes('\n') && ln.split.text.includes('not just luck: see below'), ln.split);
+  const pull = an(new Fight(100).wait(1.2).fill(100).done(), simOf({ dps: 500, busy: 100 })); const kc = pull.focus.find(f => f.id === 'idle'); assert(!kc || !/from 0:00/.test(kc.detail), kc);
   return A.split.text;
 });
 step('luck: crits and misses against the sim\'s chances', () => {

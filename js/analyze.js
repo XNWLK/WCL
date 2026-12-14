@@ -653,26 +653,28 @@ function readSplit(L, review, why, ev) {
   const where = one ? plainName(obj(rep.target).name, 'the main target') : null, away = one ? num(left.seconds) : 0;
   const you = one ? rep.youBossDps : L.dps, luck = you - rep.dps, play = L.sim.dps - rep.dps, noise = obj(rep.noise), luckSd = num(noise.luckSd) > 0 ? noise.luckSd : num(rep.sd) > 0 ? rep.sd : null, playSd = num(noise.playSd) > 0 ? noise.playSd : null;
   // what else the difference is made of: then it is neither called luck nor play
-  const reasons = arr(Array.isArray(rep.cautions) ? rep.cautions : rep.notes).map(t => plainText(t, 200)).filter(Boolean).slice(0, 6), speed = num(rep.castSpeed, 1);
+  const reasons = arr(Array.isArray(rep.cautions) ? rep.cautions : rep.notes).map(t => plainText(t, 320)).filter(Boolean).slice(0, 6), speed = num(rep.castSpeed, 1);
   if (speed > 0 && Math.abs(speed - 1) > 0.04 && !reasons.some(t => /(faster|slower) than the sim/i.test(t))) reasons.unshift('Your casts were ' + Math.round(100 * Math.abs(1 / speed - 1)) + '% ' + (speed < 1 ? 'faster' : 'slower') + ' than the sim\'s, so it does not have your haste right.');
   if (!one && L.total > 0 && L.bossDmg < 0.95 * L.total) reasons.push(pct(1 - L.bossDmg / L.total) + ' of your damage was on adds; here it counts like damage on the boss.');
   const brief = L.T < 60, judgedLuck = luckSd !== null && !reasons.length && !brief, judgedPlay = playSd !== null && !reasons.length && !brief && !(away >= 5);
   const luckIn = luckSd !== null && Math.abs(luck) <= 2 * luckSd, playIn = playSd !== null && Math.abs(play) <= 2 * playSd;
-  let text = (one ? 'On ' + where + ' alone you did ' + whole(you) + ' DPS; your own casts on it with average luck: ' : 'Your own casts with average luck: ') + whole(rep.dps) + ' DPS. ';
+  // Two short parts: luck (you against your own casts with average luck), then play (your casts against the sim's).
+  let text = (one ? 'On ' + where + ' alone you did ' + whole(you) + ' DPS. Your own casts on it, with average luck, make ' : 'You did ' + whole(you) + ' DPS. Your own casts, with average luck, make ') + whole(rep.dps) + ' DPS. ';
   const gotText = 'You got ' + whole(Math.abs(luck)) + ' ' + (luck > 0 ? 'more' : 'less');
-  text += Math.abs(luck) < 1 ? 'You got about that. ' : luckIn ? gotText + ', within normal luck' + (reasons.length ? ' (but see below). ' : '. ')
-    : gotText + (reasons.length ? ', and that is not only luck (see below). ' : luckSd === null || brief ? ': luck and what the sim cannot know. ' : ', more than luck usually does (buffs that came and went count here too). ');
-  text += playIn ? 'No clear difference between your casts and the sim\'s: ' + whole(Math.abs(play)) + ' DPS is within what it varies by itself' + (reasons.length ? ' (but see below). ' : '. ')
-    : Math.abs(play) < 1 ? 'The sim\'s casts do about the same. '
-    : (play > 0 ? 'The sim\'s casts do ' + whole(play) + ' more than yours' : 'Your casts did ' + whole(-play) + ' more than the sim\'s') +
-      (reasons.length ? ', and that is not only what you cast (see below). ' : away >= 5 ? ' (it stays on one target all the time). ' : playSd === null ? '; how much that says is not known (procs and misses are in it too). ' : ': what was cast and when, with your procs and misses in it. ');
-  if (one && away >= 1) text += 'The ' + sec(away) + ' you spent on other enemies is in the difference to the sim: no mistake when they had to die. ';
+  text += Math.abs(luck) < 1 ? 'You got about that. ' : luckIn ? gotText + ': within normal luck' + (reasons.length ? ' (but see below). ' : '. ')
+    : gotText + (reasons.length ? '. That is not just luck: see below. ' : luckSd === null || brief ? ': luck and what the sim cannot know. ' : ': more than luck usually does (buffs that came and went count here too). ');
+  text += '\n' + (Math.abs(play) < 1 ? 'The sim\'s casts make about the same' + (one ? ' on one target' : '') + '. '
+    : 'The sim\'s casts make ' + whole(L.sim.dps) + ' DPS' + (one ? ' on one target' : '') + ': ' + whole(Math.abs(play)) + (play > 0 ? ' more than yours. ' : ' less than yours. '));
+  if (Math.abs(play) >= 1) text += playIn ? 'No clear difference between your casts and the sim\'s: that much is within what it varies by itself' + (reasons.length ? ' (but see below). ' : '. ')
+    : reasons.length ? 'Not all of that is how you played: see below. '
+    : away >= 5 ? '' : playSd === null ? 'How much that says is not known (procs and misses are in it too). ' : 'That is what was cast and when, with your procs and misses in it. ';
+  if (one && away >= 1) text += 'The ' + sec(away) + ' you spent on other enemies are part of it: no mistake when they had to die. ';
   if (num(rep.petAway) >= 6 && num(L.sim.petDmg) > 0 && !reasons.some(t => /demon did nothing/i.test(t))) text += 'The time your demon stood still (' + sec(rep.petAway) + ') is in it. ';
   if (brief) text += 'A fight this short says little. ';
   const unplayed = Math.round(num(rep.skipped) - (one ? num(left.casts) : 0));
   if (unplayed > 0) text += count(unplayed, 'cast', 'casts') + ' could not be played. ';
-  text = cut(text + 'Estimates.', 460);
-  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, luckSd, playSd, target: where, away: one ? away : null, luckClear: judgedLuck ? !luckIn : null, playClear: judgedPlay ? !playIn : null, reasons: reasons.map(t => cut(t, 220)), text };
+  text = cut(text + 'Estimates.', 560);
+  return { you, replay: rep.dps, sim: L.sim.dps, luck, play, luckSd, playSd, target: where, away: one ? away : null, luckClear: judgedLuck ? !luckIn : null, playClear: judgedPlay ? !playIn : null, reasons: reasons.map(t => cut(t, 320)), text };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -757,7 +759,8 @@ function readFocus(L, A, ev) {
   const cost = id => costs.find(c => c.id === id);
   // a late first cast is a point of its own: its pause is not in "Keep casting"
   const opening = g => L.late > 0 && g.from < 0.05 && g.to <= L.late + 0.05;
-  const longGaps = arr(A.gaps).filter(g => !g.dead && !opening(g)), longest = longGaps.slice().sort((a, b) => b.seconds - a.seconds)[0];
+  const longGaps = arr(A.gaps).filter(g => !g.dead && !opening(g) && !(g.from < 0.05 && g.to < 3)),   // the first moment of a pull is not named
+    longest = longGaps.slice().sort((a, b) => b.seconds - a.seconds)[0];
   const idle = Math.max(0, L.idle - L.late);
   const long = sum(L.pauses.filter(p => p[1] - p[0] >= GAP && !opening({ from: p[0], to: p[1] })), p => p[1] - p[0]), shortWaits = Math.max(0, idle - long);
   const dotRow = k => arr(A.dots).find(d => d.key === k);
@@ -995,7 +998,7 @@ export function reviewText(A, ev, record) {
   lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + ')' + (adds ? ' with adds; on the boss alone ' + whole(ev.bossDps) + ' DPS, ' + Math.round(ev.bossPct) + '%' : '') : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' + (ev.betterOf === 'boss' ? ' (boss alone)' : '') : ''));
   const sc = arr(A.scores).filter(s => s && isNum(s.score));
   if (sc.length) lines.push('Scores: ' + sc.map(s => s.title + ' ' + s.score).join(', '));
-  if (A.split) lines.push(cut(A.split.text, 320) + (arr(A.split.reasons).length ? ' ' + chatText(A.split.reasons[0], 160) : ''));
+  if (A.split) lines.push(cut(String(A.split.text).replace(/\n/g, ' '), 560) + (arr(A.split.reasons).length ? ' ' + chatText(A.split.reasons[0], 160) : ''));
   const f = arr(A.focus);
   if (f.length) {
     lines.push('', 'What to work on first:');

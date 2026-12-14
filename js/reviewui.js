@@ -263,13 +263,15 @@ function luckBox(c) {
   if (sp && fin(sp.you)) {
     // with adds the replay plays your casts on the main target only: then your damage on it alone stands next to it
     const rp = x.review && x.review.replay, on = rp && rp.ok && fin(rp.youBossDps) && rp.left && rp.left.casts > 0 ? (rp.target && rp.target.name ? String(rp.target.name) : 'the main target') : '';
-    const rows = [{ label: on ? 'You, all targets' : 'You', value: sp.you, text: num(sp.you), cls: 'you' }];
+    // "You, all targets" is your whole DPS (the fight's tile), not the main target's
+    const all = on && fin(x.ev && x.ev.dps) ? x.ev.dps : sp.you;
+    const rows = [{ label: on ? 'You, all targets' : 'You', value: all, text: num(all), cls: 'you' }];
     if (on) rows.push({ label: 'You, on ' + on + ' alone', value: rp.youBossDps, text: num(rp.youBossDps), cls: 'you' });
     if (fin(sp.replay)) rows.push({ label: on ? 'Your casts on ' + on + ', average luck' : 'Your casts, average luck', value: sp.replay, text: num(sp.replay), cls: 'you faint' });
     if (fin(sp.sim)) rows.push({ label: 'The sim', value: sp.sim, text: num(sp.sim), cls: 'sim' });
     box.append(barRows(rows));
-    if (sp.text) box.append(el('p', null, sp.text));
-    if (has(sp.reasons)) box.append(hint('What else is in these differences:'), bullets(sp.reasons));
+    if (sp.text) String(sp.text).split('\n').forEach(function (t) { if (t.trim()) box.append(el('p', null, t.trim())); });
+    if (has(sp.reasons)) box.append(hint('Neither luck nor how you played:'), bullets(sp.reasons));
   } else {
     box.append(hint(x.reviewState === 'done' || x.reviewState === 'none' ? 'How much was luck is not known. ' + why(A, 'split') : waitText(x)));
   }
