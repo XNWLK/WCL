@@ -1,4 +1,4 @@
-// The page's "For XNRT" panel: the whole report as a raid log code for XNRT, Xn's raid addon. Built of text nodes only.
+// The page's small, folded "For XNRT" line (mostly for Xn himself): the whole report as a raid log code for XNRT, Xn's raid addon. Built of text nodes only.
 // xnrtPanel({rep, make}) -> element; make(onProgress) -> Promise<{code, notes, size}> loads and converts (main.js).
 import { el, num } from './ui.js';
 import { requestsFor } from './xnrt.js';
@@ -6,22 +6,22 @@ import { requestsFor } from './xnrt.js';
 const hint = (text) => el('p', { className: 'hint' }, text);
 
 export function xnrtPanel(o) {
-  const rep = o.rep, root = document.createDocumentFragment();
+  const rep = o.rep, root = el('details', { className: 'xnrt-fold' }), body = el('div', { className: 'xnrt-body' });
   const bosses = rep.fights.filter((f) => f.encounterID > 0), kills = bosses.filter((f) => f.kill).length;
   const inFights = new Set(rep.fights.flatMap((f) => f.players));
   const players = [...rep.actors.values()].filter((a) => a.type === 'Player' && inFights.has(a.id)).length;
-  root.append(el('h2', { id: 'xnrtTitle' }, 'For XNRT: a raid log code'));
+  root.append(el('summary', { id: 'xnrtTitle' }, 'XNRT raid log code'), body);
   if (!bosses.length) {
-    root.append(hint('This report has no boss fight, so there is no raid log to make for XNRT.'));
+    body.append(hint('This report has no boss fight, so there is no raid log to make for XNRT.'));
     return root;
   }
-  root.append(hint('Makes this whole report a raid log for XNRT, so it shows in XNRT\'s History: ' + bosses.length +
+  body.append(hint('Makes this whole report a raid log for XNRT, so it shows in XNRT\'s History: ' + bosses.length +
     (bosses.length === 1 ? ' boss attempt' : ' boss attempts') + ' (' + kills + (kills === 1 ? ' kill' : ' kills') + '), ' + players +
     (players === 1 ? ' player' : ' players') + '. Loot is not in combat logs, so the log has none. Costs ' + requestsFor(rep) +
     ' more requests to Warcraft Logs.'));
-  const go = el('button', { type: 'button', className: 'primary' }, 'Make the code');
+  const go = el('button', { type: 'button' }, 'Make the code');
   const out = el('div', { className: 'xnrt-out', ariaLive: 'polite' });
-  root.append(el('div', { className: 'actions' }, go), out);
+  body.append(el('div', { className: 'actions' }, go), out);
   go.addEventListener('click', async function () {
     go.disabled = true;
     out.replaceChildren(el('p', { className: 'hint' }, 'Loading the numbers…'));

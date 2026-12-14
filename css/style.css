@@ -447,6 +447,14 @@ footer a:hover { color: var(--gold); }
 }
 
 /* For XNRT: the raid log code */
+/* For XNRT: one small folded line under the results, mostly for Xn */
+.xnrt-mini { margin: 4px 0 0; text-align: right; }
+.xnrt-fold { display: inline-block; max-width: 100%; margin: 0; text-align: left; }
+.xnrt-fold > summary { font-size: 12px; color: var(--muted); padding: 2px 0; }
+.xnrt-fold > summary:hover { color: var(--fel); }
+.xnrt-fold[open] { display: block; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--frame); }
+.xnrt-fold[open] > summary { margin-bottom: 6px; }
+.xnrt-body .hint { max-width: 90ch; }
 .xnrt-out { margin-top: 12px; }
 .xnrt-out:empty { display: none; }
 .xnrt-out .bad { margin: 0; color: var(--bad); }
