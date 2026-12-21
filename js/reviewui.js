@@ -539,7 +539,7 @@ function manaTab(c) {
 }
 
 // --- What if ---------------------------------------------------------------------------------------------
-const GROUPS = [['buffs', 'Buffs and consumables you did not have'], ['stats', 'A little more of a stat'], ['builds', 'Other builds, same gear and buffs'], ['race', 'Other races']];
+const GROUPS = [['buffs', 'Your own consumables you did not have'], ['raid', 'What others could bring'], ['stats', 'A little more of a stat'], ['builds', 'Other builds, same gear and buffs'], ['race', 'Other races']];
 function whatIfTab(c) {
   const x = c.x, go = el('button', { type: 'button', className: 'primary' }, 'Work it out'), stop = el('button', { type: 'button', className: 'quiet', hidden: true }, 'Stop');
   const line = el('p', { className: 'hint', role: 'status' }), result = el('div');

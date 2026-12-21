@@ -8,7 +8,7 @@ import { makeApi, ApiError, OVERVIEW_QUERY, EVENTS_QUERY } from '../js/api.js';
 import { loadReport, loadRecords as loadRecordsWith } from '../js/report.js';
 import { buildRecord } from '../js/record.js';
 import * as spellData from '../js/spells.js';
-import { buffsFrom } from '../js/buffs.js';
+import { buffsFrom, simBuffs } from '../js/buffs.js';
 
 // without the raid's debuffs, which have their own checks
 const loadRecords = (api, rep, fights, id, onProgress) => loadRecordsWith(api, rep, fights, id, onProgress, { ...spellData, DEBUFF_IDS: [] });
@@ -636,6 +636,15 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
       const r2 = buildRecord(rep2, B, player, { combatant: [comb(at(0), [own(17628, 'Supreme Power'), own(11474, 'Shadow Power')])] });
       same(r2.auras.inReport.map((a) => a.id).sort((x, y) => x - y), [10497, 23028, 24907], 'raid buffs in the report\'s abilities');
       ok(['arcaneIntellect', 'moonkinAura', 'manaSpring', 'restorativeTotems'].every((k) => buffsFrom(r2).buffs.includes(k)), 'switched on from there');
+    }
+    { // a feral's Leader of the Pack: weapon crit only, exclusive with Moonkin Aura
+      const LOTP = { id: 24932, name: 'Leader of the Pack' }, AI = { id: 23028, name: 'Arcane Brilliance' }, MK = { id: 24907, name: 'Moonkin Aura' };
+      const f1 = buffsFrom(inRep([AI, LOTP])), f2 = buffsFrom(inRep([AI, LOTP, MK])), f0 = buffsFrom(inRep([AI]));
+      ok(f1.feral && !f1.buffs.includes('moonkinAura') && !f1.off.includes('Moonkin Form aura') && f1.notes.some((n) => /feral Druid's Leader of the Pack/.test(n)) && !f1.notes.some((n) => /No sign of these.*Moonkin/.test(n)) && simBuffs(f1).feral === true, 'a feral and no Moonkin: not missed, said why');
+      ok(!f2.feral && f2.buffs.includes('moonkinAura') && f2.notes.some((n) => /had both Moonkin Aura and Leader of the Pack/.test(n)) && !('feral' in simBuffs(f2)), 'both: the Moonkin counts, with a caution');
+      ok(!f0.feral && f0.off.includes('Moonkin Form aura') && f0.notes.some((n) => /No sign of these.*Moonkin/.test(n)) && !('feral' in simBuffs(f0)), 'neither: as before');
+      const rep3 = { ...rep, abilities: new Map([...rep.abilities, [24932, LOTP]]) };
+      same(buildRecord(rep3, B, player, { combatant: [comb(at(0), [own(17628, 'Supreme Power'), own(11474, 'Shadow Power')])] }).auras.inReport.map((a) => a.id), [24932], 'the record finds it in the report');
     }
     ok(b.consumables.includes('flaskSupremePower') && b.consumables.includes('shadowPower') && b.notes.some((n) => /other players are not in this log/.test(n)), 'consumables still from the log, and said so');
     const seen = buffsFrom(rec({ combatant: [comb(at(0), [own(17628, 'Supreme Power'), A(10157, 'Arcane Intellect')])] }));

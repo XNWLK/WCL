@@ -136,7 +136,7 @@ function applyBuffs(cfg, want, parts) {
   var now = namesOn(cfg), ids = now.map(function (x) { return x.id; });
   var stone = now.some(function (x) { return x.group === 'stone'; });
   return { used: now.map(function (x) { return x.name; }), mode: 'log',
-    off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone); }).map(function (x) { return x.name; }) };
+    off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone) && !(want.feral && /^Moonkin/.test(x.name)); }).map(function (x) { return x.name; }) };
 }
 // The buffs that were up for a part of the fight, as far as the sim knows them.
 function partsOf(cfg, want) {
@@ -783,7 +783,7 @@ function makeWhatIf(job) {
     var usual = WL.applyPageDefaults(copy(WL.DEFAULT_CONFIG)), want = job.character.buffs, miss = [];
     [['buffs', 'b:'], ['consumables', 'c:'], ['debuffs', 'd:']].forEach(function (z) {
       if (z[0] === 'debuffs' && !Array.isArray(want.debuffs)) return;
-      Object.keys(usual[z[0]]).forEach(function (k) { if (usual[z[0]][k].on && !x.cfg[z[0]][k].on) miss.push({ list: z[0], key: k, id: z[1] + k }); });
+      Object.keys(usual[z[0]]).forEach(function (k) { if (usual[z[0]][k].on && !x.cfg[z[0]][k].on && !(k === 'moonkinAura' && want.feral)) miss.push({ list: z[0], key: k, id: z[1] + k }); });
     });
     var sameGroup = function (cfg, m) { var t = cfg[m.list], g = t[m.key].group; return g ? Object.keys(t).filter(function (k) { return k !== m.key && t[k].on && t[k].group === g; }) : []; };
     miss = miss.filter(function (m) { return m.list === 'consumables' ? x.cfg.consumables[m.key].group !== 'stone' : !sameGroup(x.cfg, m).length; });
@@ -794,14 +794,18 @@ function makeWhatIf(job) {
       if (t[m.key].requires === 'engineering') cfg.professions.engineering = true;
       if (m.list === 'buffs') miss.forEach(function (o) { if (o.list === 'buffs' && t[o.key].requires === m.key) t[o.key].on = true; });   // it comes with it
     };
+    var groupOf = function (l) { return l === 'consumables' ? 'buffs' : 'raid'; };                  // your own consumables; what others bring
     miss.forEach(function (m) {
       var e = x.cfg[m.list][m.key], other = sameGroup(x.cfg, m).map(function (k) { return x.cfg[m.list][k].name; });
       if (m.list === 'buffs' && e.requires && !x.cfg.buffs[e.requires].on) return;
-      add('buffs', m.id, e.name + (other.length ? ' instead of ' + other.join(', ') : ''), function (v) { turnOn(v.cfg, m); });
+      add(groupOf(m.list), m.id, e.name + (other.length ? ' instead of ' + other.join(', ') : ''), function (v) { turnOn(v.cfg, m); });
     });
-    if (miss.length > 1) add('buffs', 'all', 'All of these together', function (v) { miss.forEach(function (m) { turnOn(v.cfg, m); }); });
+    [['buffs', 'all'], ['raid', 'allRaid']].forEach(function (g) {
+      var mine = miss.filter(function (m) { return groupOf(m.list) === g[0]; });
+      if (mine.length > 1) add(g[0], g[1], 'All of these together', function (v) { mine.forEach(function (m) { turnOn(v.cfg, m); }); });
+    });
     parts.forEach(function (p, i) {                                // what the rest of the time would give: (1 - share) of its worth
-      add('buffs', 'part:' + p.list.charAt(0) + ':' + p.key, p.name + ' for the whole fight (you had it for ' + Math.round(100 * p.share) + '%)', function (v) {
+      add(groupOf(p.list), 'part:' + p.list.charAt(0) + ':' + p.key, p.name + ' for the whole fight (you had it for ' + Math.round(100 * p.share) + '%)', function (v) {
         v.cfg[p.list][p.key].on = false;
       }, { scale: -1 / (1 - p.share) });
     });

@@ -1,7 +1,7 @@
 // Turns the raw log events of one fight into a Record (see docs/CONTRACT.md). Pure: no network, no page.
 // All text in here comes from the log and is untrusted; it is only copied, never used as a property name.
 import * as spellData from './spells.js';
-import { ITEM_PROCS, isRaidBuff } from './buffs.js';
+import { ITEM_PROCS, isFeralAura, isRaidBuff } from './buffs.js';
 
 const PRE_SEC = 3;
 const CHANNELS = new Set(['drainLife', 'drainSoul', 'drainMana', 'wrack', 'hellfire', 'rainOfFire']);
@@ -614,7 +614,7 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
     // then which raid buffs the report shows at all (its list of abilities: cast on anybody in it)
     if (auras.others === false) {
       auras.inReport = [];
-      for (const a of rep.abilities.values()) if (auras.inReport.length < 60 && isRaidBuff(a.id, a.name)) auras.inReport.push({ id: a.id, name: str(a.name) });
+      for (const a of rep.abilities.values()) if (auras.inReport.length < 60 && (isRaidBuff(a.id, a.name) || isFeralAura(a.id, a.name))) auras.inReport.push({ id: a.id, name: str(a.name) });
     }
   }
   for (const b of buffMap.values()) {

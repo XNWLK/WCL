@@ -302,7 +302,7 @@ async function whatIfCheck(x, t) {
   const m = await modules(); if (!m.whatIf || !x.sim) return;
   const W = await m.whatIf({ record: x.record, character: x.character }), bad = []; noBadNumbers(W, 'whatIf', bad);
   t.ok(!bad.length, 'what if: ' + bad.slice(0, 3).join(', '));
-  t.ok(W.rows.length > 4 && W.rows.every((q) => q.id && q.title && ['buffs', 'stats', 'builds', 'race'].includes(q.group) && q.err >= 0), 'what if rows ' + JSON.stringify(W.rows.slice(0, 2)));
+  t.ok(W.rows.length > 4 && W.rows.every((q) => q.id && q.title && ['buffs', 'raid', 'stats', 'builds', 'race'].includes(q.group) && q.err >= 0), 'what if rows ' + JSON.stringify(W.rows.slice(0, 2)));
   t.near(W.base / x.sim.dps, 1, 0.05, 'what if: base');
   const st = W.rows.filter((q) => q.group === 'stats'); t.ok(st.length >= 4 && st.every((q) => q.delta > -2 * q.err - 1), 'stats ' + JSON.stringify(st.map((q) => [q.id, q.delta, q.err])));
   t.say('what if: ' + W.rows.map((q) => q.id + ' ' + q.delta.toFixed(0)).join(', ').slice(0, 300));
