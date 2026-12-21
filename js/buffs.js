@@ -27,7 +27,8 @@ export const BUFF_MAP = Object.freeze([
   B('restorativeTotems', 'Restorative Totems (on Mana Spring)', [], { usual: true, seen: 'no', with: 'manaSpring', why: 'a talent of the Shaman; counted together with Mana Spring Totem' }),
   B('manaTide', 'Mana Tide Totem', [16191, 17355, 17360, 1325257], { seen: 'any', names: ['Mana Tide', 'Mana Tide Totem'] }),
   B('innervate', 'Innervate', [29166, 456195], { seen: 'any', each: 20, names: ['Innervate'] }),
-  B('moonkinAura', 'Moonkin Form aura', [24907, 24858], { usual: true, names: ['Moonkin Aura', 'Moonkin Form'] }),
+  // both Druid auras: +3% crit for every attack and spell of the raid (the game's own data, 1.60.1); one of them is enough
+  B('moonkinAura', 'Moonkin or feral Druid aura', [24907, 24858, 24932, 17007], { usual: true, names: ['Moonkin Aura', 'Moonkin Form', 'Leader of the Pack'] }),
   B('atieshWarlock', 'Atiesh aura (Warlock)', [28143, 1219552]),
   B('atieshMage', 'Atiesh aura (Mage)', [28142, 1219558]),
   B('atieshDruid', 'Atiesh aura (Druid)', [28145]),
@@ -101,8 +102,6 @@ for (const x of BUFF_MAP) {
 }
 /** Is this ability one of the raid buffs of other players the sim knows (any rank, raid version, or its exact name)? */
 export function isRaidBuff(id, name) { const x = find(ON_YOU, { id, name }); return !!x && x.kind === 'buff'; }
-/** A feral Druid's Leader of the Pack: crit for melee and ranged attacks only, and exclusive with Moonkin Aura (the game's own text). */
-export function isFeralAura(id, name) { return Number(id) === 24932 || String(name || '').trim().toLowerCase() === 'leader of the pack'; }
 /** Every debuff id the sim knows on a boss (for the log's side: which debuffs of others are worth keeping). */
 export const DEBUFF_IDS = new Set(ON_BOSS.ids.keys());
 
@@ -199,8 +198,7 @@ export function buffsFrom(record) {
   }
   for (const d of list(r.dmg)) if (d.pet === null || d.pet === undefined) { const x = ON_YOU.ids.get(idOf(d)); if (x && x.engineering) times.set(x, (times.get(x) || 0) + 1); }   // thrown: no instant cast
   const ownImp = list(r.pets).some((p) => typeof p.kind === 'string' && p.kind.toLowerCase() === 'imp') || (isObj(r.totals) && isObj(r.totals.byKey) && isObj(r.totals.byKey.firebolt));
-  const skipped = [], moonkin = BY_KEY.get('buff:moonkinAura');
-  const feral = [...list(auras.inReport), ...list(auras.list)].some((a) => a && isFeralAura(a.id, a.name));   // Leader of the Pack in this raid
+  const skipped = [];
   for (const x of BUFF_MAP) {
     if (x.kind === 'debuff' || x.seen === 'weapon' || x.seen === 'no') continue;
     const s = share.get(x) || 0, n = times.get(x) || 0;
@@ -223,7 +221,7 @@ export function buffsFrom(record) {
     const seen = new Set(list(auras.inReport).map((a) => find(ON_YOU, a)).filter(Boolean)), none = [];
     for (const x of BUFF_MAP) {
       if (x.kind !== 'buff' || !x.usual || part.has(x) || x.with) continue;
-      if (seen.has(x)) on.add(x); else if (!(x === moonkin && feral)) none.push(x.name);
+      if (seen.has(x)) on.add(x); else none.push(x.name);
     }
     out.notes.push('Buffs from other players are not in this log (only your own are): the sim counts the raid buffs this report shows somewhere.');
     if (none.length) out.notes.push('No sign of these in this report, not counted: ' + none.join(', ') + '.');
@@ -282,16 +280,11 @@ export function buffsFrom(record) {
     out.debuffs = [];
   } else out.notes.push('The debuffs on the boss are not in the log: the sim uses its usual ones.');
 
-  // a feral's aura and a Moonkin's are exclusive: with a feral in the raid the Moonkin's is not something you missed
-  out.feral = feral && !on.has(moonkin) && !part.has(moonkin);
-  if (out.feral) out.notes.push('Your raid had a feral Druid\'s Leader of the Pack. Its crit is for melee and ranged attacks, not for spells, and it is exclusive with Moonkin Aura, so a Moonkin is not listed as something you missed.');
-  else if (feral) out.notes.push('This raid had both Moonkin Aura and Leader of the Pack. The game calls them exclusive, so you may not have had the Moonkin\'s 3% spell crit all the time; the sim counts it.');
-
   for (const x of BUFF_MAP) {
     if (x.kind === 'debuff' && !out.debuffs) continue;
     if (part.has(x)) out.partly.push({ kind: x.kind, key: x.key, name: x.name, share: Math.round(part.get(x) * 100) / 100 });
     else if (on.has(x)) { (x.kind === 'buff' ? out.buffs : x.kind === 'consumable' ? out.consumables : out.debuffs).push(x.key); out.on.push(x.name); }
-    else if (x.usual && !(x.key === 'buildOil' && stone !== x) && !(x === moonkin && out.feral)) out.off.push(x.name);
+    else if (x.usual && !(x.key === 'buildOil' && stone !== x)) out.off.push(x.name);
   }
   out.unknown = [...unknown.values()].sort();
   out.notes.push(...skipped);
@@ -312,6 +305,5 @@ export function simBuffs(b) {
     if (s > 0 && s < 1 && (x.kind !== 'debuff' || out.debuffs) && !(out[x.kind + 's'] || []).includes(x.key)) partly.push({ kind: x.kind, key: x.key, share: s });
   }
   if (partly.length) out.partly = partly;
-  if (b.feral === true && !out.buffs.includes('moonkinAura')) out.feral = true;
   return out;
 }

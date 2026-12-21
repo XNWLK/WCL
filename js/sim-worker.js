@@ -136,7 +136,7 @@ function applyBuffs(cfg, want, parts) {
   var now = namesOn(cfg), ids = now.map(function (x) { return x.id; });
   var stone = now.some(function (x) { return x.group === 'stone'; });
   return { used: now.map(function (x) { return x.name; }), mode: 'log',
-    off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone) && !(want.feral && /^Moonkin/.test(x.name)); }).map(function (x) { return x.name; }) };
+    off: usual.filter(function (x) { return ids.indexOf(x.id) < 0 && !(x.group === 'stone' && stone); }).map(function (x) { return x.name; }) };
 }
 // The buffs that were up for a part of the fight, as far as the sim knows them.
 function partsOf(cfg, want) {
@@ -198,6 +198,7 @@ function setup(job, part) {
   var dur = num(job.dur, MIN_SECONDS, MAX_SECONDS, 180);
   var n = Math.floor(num(job.iterations, 1, 5000, 250));
   var cfg = WL.applyPageDefaults(copy(WL.DEFAULT_CONFIG));
+  if (cfg.buffs.moonkinAura) cfg.buffs.moonkinAura.name = 'Moonkin or feral Druid aura';          // Leader of the Pack gives the same 3%
   cfg.fight.duration = dur; cfg.fight.durationVarPct = 0; cfg.fight.durationVarSec = 0; cfg.fight.targets = 1; cfg.fight.multiDot = false;
   // the sim page's own default gear (Phase 1 BiS since v252) is not ours: Pre-BiS unless another is asked for
   var build = makeBuild(ch, notes), gearUsed = 'preBis', gearInfo = null;
@@ -783,7 +784,7 @@ function makeWhatIf(job) {
     var usual = WL.applyPageDefaults(copy(WL.DEFAULT_CONFIG)), want = job.character.buffs, miss = [];
     [['buffs', 'b:'], ['consumables', 'c:'], ['debuffs', 'd:']].forEach(function (z) {
       if (z[0] === 'debuffs' && !Array.isArray(want.debuffs)) return;
-      Object.keys(usual[z[0]]).forEach(function (k) { if (usual[z[0]][k].on && !x.cfg[z[0]][k].on && !(k === 'moonkinAura' && want.feral)) miss.push({ list: z[0], key: k, id: z[1] + k }); });
+      Object.keys(usual[z[0]]).forEach(function (k) { if (usual[z[0]][k].on && !x.cfg[z[0]][k].on) miss.push({ list: z[0], key: k, id: z[1] + k }); });
     });
     var sameGroup = function (cfg, m) { var t = cfg[m.list], g = t[m.key].group; return g ? Object.keys(t).filter(function (k) { return k !== m.key && t[k].on && t[k].group === g; }) : []; };
     miss = miss.filter(function (m) { return m.list === 'consumables' ? x.cfg.consumables[m.key].group !== 'stone' : !sameGroup(x.cfg, m).length; });
