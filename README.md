@@ -18,4 +18,11 @@ Plain HTML and JavaScript, no build step.
 ## Notice
 
 A fan project, not affiliated with Blizzard Entertainment or Warcraft Logs. Provided as is.
-© 2026 XNWLK, all rights reserved. `vendor/warlock-sim` is a read-only copy of the sim's data and engine.
+`vendor/warlock-sim` is a read-only copy of the sim's data and engine.
+
+Copyright © 2026 XNWLK. This project is free software under the GNU General Public License, version 3 (GPL-3.0): you may
+use, change and share it, and a version you share must come under the same license, with its source code. The full text
+is in [LICENSE](LICENSE). It comes without any warranty.
+
+The license covers Xn's own work only. Blizzard's names and game data, and the item data gathered from Wowhead (in
+`vendor/warlock-sim/data/`), are not covered by it.
