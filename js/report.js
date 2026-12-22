@@ -34,6 +34,7 @@ function fightsOf(list) {
       size: num(f.size) ?? 0, difficulty: num(f.difficulty) ?? 0, bossPct: num(f.bossPercentage),
       players: ids(f.friendlyPlayers), enemies: npcs(f.enemyNPCs), pets: npcs(f.friendlyPets),
       isPull: false, parentName: null, runStart: f.startTime, inProgress: f.inProgress === true,
+      zone: isObj(f.gameZone) ? str(f.gameZone.name) || null : null,
     };
     const pulls = arr(f.dungeonPulls).filter((p) => isObj(p) && num(p.startTime) !== null && p.endTime > p.startTime);
     const bossPulls = pulls.filter((p) => p.encounterID > 0);

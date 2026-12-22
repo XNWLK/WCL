@@ -57,9 +57,9 @@ const call = (m) => new Promise((done) => { const w = startWorker(); w.on((x) =>
 }
 
 // ---------- 2. the page's own numbers (180 s +-5 s, 1000 fights, Orc, the page's gear = Phase 1 BiS) ----------
-// From the sim's own default results (v262, d00e5b2): data/default-results.js, WL.DEFAULT_RESULTS.results, race orc
+// From the sim's own default results (v286, c22ea92): data/default-results.js, WL.DEFAULT_RESULTS.results, race orc
 // (also WL.DEFAULT_RESULTS.weights[build].w.base where the best race is Orc).
-const PAGE = { wrack_ds: 1040.94, demo_pact_fire: 1039.24, demo_pact_succ_sb: 1055.55, destro_incin_ds: 988.98, destro_incin_succ: 1009.17 };
+const PAGE = { wrack_ds: 1102.01, demo_pact_fire: 1094.71, demo_pact_succ_sb: 1120.12, destro_incin_ds: 1048.85, destro_incin_succ: 1066.42 };
 const PAGE_GEAR = 'p1Bis';
 for (const b of WL.BUILDS) {
   const cfg = WL.applyPageDefaults(JSON.parse(JSON.stringify(WL.DEFAULT_CONFIG)));
@@ -159,10 +159,11 @@ for (const b of C.BUILDS) {
     const c = await call({ type: 'run', id: 1, job: { character: { ...ch, gearMode: mode }, dur: 120, iterations: 60 } });
     ok(a.sim.gearUsed === 'log' && c.sim.gearUsed === mode && near(a.sim.dps, c.sim.dps, 0.5), `${mode} ${b.key}: same gear by id, same DPS (${a.sim.dps.toFixed(2)} / ${c.sim.dps.toFixed(2)})`);
   }
-  // Hyjal / Barrow Deeps loot (v251+): Webwoven Sash was unknown to the v233 copy (seen in a real Hyjal log)
+  // Hyjal / Barrow Deeps loot (v251+): Webwoven Sash was unknown to the v233 copy (seen in a real Hyjal log).
+  // The sim's v264 raid item buff (item level 65 -> 68) made it +16 Intellect instead of +24 Spirit.
   {
     const g = await call({ type: 'gear', id: 3, items: [{ slot: 5, id: 278659, enchant: 0 }] }), s = g.result.sums;
-    ok(g.result.known === 1 && !g.result.unknown.length && s.sp === 13 && s.hitPct === 1 && s.spi === 24 && s.sta === 16, 'Webwoven Sash (278659) is read ' + JSON.stringify(g.result));
+    ok(g.result.known === 1 && !g.result.unknown.length && s.sp === 13 && s.hitPct === 1 && s.int === 16 && !s.spi && s.sta === 16, 'Webwoven Sash (278659) is read ' + JSON.stringify(g.result));
   }
   // as record.js reads a Forever log: the place in the list is the slot, no enchants, an item level
   {
@@ -345,11 +346,12 @@ for (const b of C.BUILDS) {
     [412732, 'Demonic Knowledge'], [425464, 'Demonic Pact'], [1293695, 'Demonic Brand'], [440873, 'Decimation'], [17941, 'Agony'], [18789, 'Burning Wish'], [1323392, 'Revelation'], [1326159, 'Dark Inspiration'],
     [1291101, 'Analyzing Weaknesses'], [20572, 'Blood Fury']].map(([id, n]) => au(id, 1, n)) } });
   const d = buffsFrom(dungeon);
-  ok(d.consumables.slice().sort().join() === 'bakedSalmon,buildOil,elixirMongoose,greaterArcaneElixir' && d.buffs.length === 0, 'dungeon: ' + d.consumables + ' ' + d.buffs);   // Mongoose: in the sim since v260
-  ok(d.unknown.join() === 'Arcane Elixir,Might of Stormwind' && d.notes.some((n) => n === 'Not in the sim: Arcane Elixir, Might of Stormwind.'), 'dungeon unknown: ' + d.unknown);
+  ok(d.consumables.slice().sort().join() === 'bakedSalmon,buildOil,elixirMongoose,greaterArcaneElixir,worldBuff' && d.buffs.length === 0, 'dungeon: ' + d.consumables + ' ' + d.buffs);   // Mongoose: in the sim since v260; the world buff (Might of Stormwind's hidden aura) since v268
+  ok(d.unknown.join() === 'Arcane Elixir' && d.notes.some((n) => n === 'Not in the sim: Arcane Elixir.'), 'dungeon unknown: ' + d.unknown);
   const g = C.guessCharacter({ ...dungeon, totals: by({ lashOfPain: [9, 900], shadowBolt: [40, 9999] }) });
   ok(g.sacrifice === 'imp' && g.race === 'orc' && g.buildKey === 'demo_pact_succ_sb' && g.sure.build && g.buffMode === 'log', 'who it was: ' + g.sacrifice + ' ' + g.race + ' ' + g.buildKey);
   const only = (...l) => buffsFrom(log({ auras: { known: true, list: l } }));
+  ok(only(au(16609, 1, "Warchief's Blessing")).consumables.includes('worldBuff') && only(au(18264, 1, "Headmaster's Charge")).buffs.join() === 'headmastersCharge', 'world buff, Headmaster\'s Charge');
   for (const id of [1249521, 1248421]) ok(only(au(id)).consumables.includes('soaringPamplona') && only(au(id)).notes.some((n) => /Well Fed/.test(n)), 'food ' + id);
   for (const id of [1248420, 1249927, 1294007]) ok(only(au(id, 1, 'Well Fed')).consumables.join() === 'buildOil' && !only(au(id, 1, 'Well Fed')).notes.some((n) => /Well Fed/.test(n)), 'food without an effect ' + id);
   ok(only(au(5, 1, 'Well Fed')).notes.some((n) => /which food|which the food|from which food/.test(n)), 'food not known');

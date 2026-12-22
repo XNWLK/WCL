@@ -37,7 +37,7 @@ WL.activeConsumables = function (cfg) {
     var c = C[k]; if (!c.on || seen[c.group]) return false;
     if (c.requires && !prof[c.requires]) return false;                 // e.g. explosives need Engineering (W14)
     seen[c.group] = 1; return true;
-  }).map(function (k) { var c = C[k]; c.key = k; return c; });
+  }).map(function (k) { return Object.assign({}, C[k], { key: k }); });   // a copy: the settings stay as they were (test-round283)
 };
 
 // Round 237: a consumable that works only against a boss type (vs: Blessed Wizard Oil, Potion of Elemental Purging) — does it
@@ -147,10 +147,14 @@ WL.computeStats = function (build, raceKey, cfg) {
   var elixirsOf = function (s) { return cons.filter(function (c) { return c.elixirStats && c[s] > 0; }); };
   var overwriter = function (s) { return WL.activeBuffs(cfg).filter(function (b) { return b.overwritesElixir && [].concat(b.overwritesElixir).indexOf(s) >= 0; })[0] || null; };
   // Buffs that share a `group` do not stack: of the active ones only the biggest value of a stat counts (round 118, user).
+  // Round 350 [A136]: a buff that is the same as a worn item's pre-pull Use (Headmaster's Charge (party member)) says so: the
+  // item's own Use then adds nothing (WL.prepullFx leaves it out).
+  var worn = (WL.equippedItemFx ? WL.equippedItemFx(cfg) : []).map(function (x) { return x.id; });
+  var sameNote = function (b) { return b.samePrepull != null && worn.indexOf(+b.samePrepull) >= 0 ? ' (your own ' + WL.ITEM_FX[b.samePrepull].name + ' Use does not stack with it: adds nothing)' : ''; };
   var buffStat = function (s) {
     var sum = 0, best = {}, act = WL.activeBuffs(cfg), ow = overwriter(s), gone = ow ? elixirsOf(s).map(function (c) { return c.name; }) : [];
     act.forEach(function (b) { if (b[s] && b.group && (!best[b.group] || b[s] > best[b.group][s])) best[b.group] = b; });
-    act.forEach(function (b) { if (b[s] && (!b.group || best[b.group] === b)) sum += add(s, b.name + (b === ow && gone.length ? ' (replaces ' + gone.join(', ') + ')' : ''), b[s]); });
+    act.forEach(function (b) { if (b[s] && (!b.group || best[b.group] === b)) sum += add(s, b.name + (b === ow && gone.length ? ' (replaces ' + gone.join(', ') + ')' : '') + sameNote(b), b[s]); });
     return sum;
   };
   var conStat = function (s) {
@@ -178,7 +182,8 @@ WL.computeStats = function (build, raceKey, cfg) {
     return sum;
   };
   // Round 300 (user) [A136]: a worn item's buff put up before the pull (Headmaster's Charge: +20 Intellect) — a buff like Arcane
-  // Intellect (Kings, crit from Intellect, mana …); it stacks with the raid buffs and elixirs.
+  // Intellect (Kings, crit from Intellect, mana …); it stacks with the raid buffs and elixirs. Round 350: not with the same buff
+  // from a party member (Headmaster's Charge (party member) on): WL.prepullFx then leaves the item's Use out.
   var ppFx = WL.prepullFx ? WL.prepullFx(cfg) : [];
   var ppStat = function (s) { return ppFx.reduce(function (a, p) { return a + add(s, p.name + ' (Use before the pull)', p[s]); }, 0); };
   var kingsPct = WL.activeBuffs(cfg).reduce(function (a, b) { return a + (b.statPct || 0); }, 0);
@@ -196,7 +201,7 @@ WL.computeStats = function (build, raceKey, cfg) {
   if (kingsPct) add('spi', 'Blessing of Kings +' + kingsPct + '%', spiFlat * (1 + spiPct / 100) * kingsPct / 100);
   if (diPct) add('spi', 'Dark Inspiration +' + diPct + '%', spi - spiFlat * (1 + spiPct / 100) * (1 + kingsPct / 100));
   var staFlat = add('sta', 'Base (L60 Warlock) [A09]', base.sta) + add('sta', race.name + ' offset', race.offset.sta)
-          + add('sta', 'Gear', gear.sta) + buffStat('sta') + conStat('sta') + ppStat('sta');
+          + add('sta', 'Gear', gear.sta) + buffStat('sta') + conStat('sta') + ppStat('sta') + add('sta', 'Stat-weight test', ex.sta || 0);   // round 374
   var staPct = tv('demonicEmbrace', 'staPct');
   var sta = staFlat * (1 + staPct / 100) * (1 + kingsPct / 100);
   if (staPct) add('sta', 'Demonic Embrace +' + staPct + '%', staFlat * staPct / 100);
@@ -218,6 +223,7 @@ WL.computeStats = function (build, raceKey, cfg) {
   // Patch 2026-12-01 (round 313): 15 health per point of Stamina above 20 (was 10) [A10].
   var maxHealth = base.health + 20 + 15 * (sta - 20);
   add('maxHealth', 'Base ' + base.health + ' + 20 + 15 × (Sta − 20)', maxHealth);
+  maxHealth += conStat('maxHealth');                                      // Round 359 (2026-12-15, EV-0302; Xn: "yes"): flat health (the world buff's +300) [A153]
 
   // --- Pet state ---
   var petActive = !!build.pet;
@@ -268,6 +274,10 @@ WL.computeStats = function (build, raceKey, cfg) {
   var hastePct = add('hastePct', 'Gear', gear.hastePct || 0)
                + add('hastePct', 'Stat-weight test', ex.hastePct || 0)
                + oilStat('hastePct') + conStat('hastePct');
+  // Round 359 (2026-12-15, a public combat-log study, EV-0302; Xn: "yes") [A153]: cast speed as a factor of its own (the world
+  // buff's 15%), not in hastePct: engine/sim.js multiplies your haste factor by it (as Berserking's) and your demon's cast and
+  // swing speed (which take none of hastePct) [A152]. 1 = none.
+  var speedMult = cons.reduce(function (a, c) { return c.speedPct ? a * (1 + add('speedPct', c.name, c.speedPct) / 100) : a; }, 1);
   var pierce = add('pierce', 'Gear', gear.pierce || 0) + add('pierce', 'Stat-weight test', ex.pierce || 0)
              + trEq.reduce(function (a, q) { return a + add('pierce', q.name, q.pierce || 0); }, 0);              // round 210: Rune of Perfection in its zone
   var spellPen = add('spellPen', 'Gear', gear.spellPen || 0) + add('spellPen', 'Stat-weight test', ex.spellPen || 0)
@@ -293,9 +303,13 @@ WL.computeStats = function (build, raceKey, cfg) {
   if (petActive && build.pet === 'imp') mul('fire', 'Master Demonologist (Imp)', tv('masterDemonologist', 'schoolPct'));
   if (petActive) mul('all', 'Soul Link', tv('soulLink', 'dmgPct'));
 
+  // Round 377: crit that counts only while the boss is below a share of its health (Blackthorne Boots); the fight adds it
+  // (engine/sim.js lowCrit), the sheet and your demon's crit leave it out.
+  var lowCrit = trEq.filter(function (q) { return q.critPct && q.belowPct; }).map(function (q) { return { name: q.name, pct: q.critPct, belowPct: q.belowPct }; });
+
   return {
-    race: raceKey, int: int, spi: spi, sta: sta, maxMana: maxMana, maxHealth: maxHealth,
-    sp: sp, dkSp: dkSp, schoolSp: schoolSp, hitPct: hitPct, hitPctUncapped: hitRaw, critPct: critPct, hastePct: hastePct, mp5: mp5, mp5Tick: mp5Tick, gearCritPct: gearCritPct, pierce: pierce, spellPen: spellPen,
+    lowCrit: lowCrit, race: raceKey, int: int, spi: spi, sta: sta, maxMana: maxMana, maxHealth: maxHealth,
+    sp: sp, dkSp: dkSp, schoolSp: schoolSp, hitPct: hitPct, hitPctUncapped: hitRaw, critPct: critPct, hastePct: hastePct, speedMult: speedMult, mp5: mp5, mp5Tick: mp5Tick, gearCritPct: gearCritPct, pierce: pierce, spellPen: spellPen,
     mult: mult, petActive: petActive, sacrificeActive: sacrificeActive, oilName: oils.length ? oils.map(function (o) { return o.name; }).join(' + ') : WL.OILS.none.name, breakdown: bd,
   };
 };

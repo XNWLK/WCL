@@ -170,12 +170,12 @@ export function fightView(x, o) {
     tiles.replaceChildren(tile(num(ev.dps), 'DPS, pet included', true));
     const adds = done && !!ev.pctNote && fin(ev.bossPct);                  // a fight with adds: the share on the boss alone is the fairer one
     if (compared) {
-      tiles.append(tile(done && pctText(ev.pct) || soon, 'of the sim' + (done && ev.simDps > 0 ? ' (' + num(ev.simDps) + ' DPS)' : '') + (adds ? ', adds counted' : '')));
+      tiles.append(tile(done && pctText(ev.pct) || soon, 'of the sim' + (done && ev.simDps > 0 ? ' (' + num(ev.simDps) + ' DPS)' : '') + (adds ? ', adds counted' : '') + (done && ev.gearNote ? ', its usual gear' : '')));
       if (adds) tiles.append(tile(pctText(ev.bossPct), 'of the sim, on the boss alone' + (fin(ev.bossDps) ? ' (' + num(ev.bossDps) + ' DPS)' : '')));
       tiles.append(tile(done && pctText(ev.better) || soon, 'of the sim fights beaten' + (done && ev.betterOf === 'boss' ? ', boss damage alone' : '')));
     }
     tiles.append(tile(clock(r.dur), r.kill ? 'until the kill' : r.encounterID > 0 ? 'until the wipe' : 'long'));
-    addsNote.textContent = adds ? ev.pctNote : '';
+    addsNote.textContent = [adds ? ev.pctNote : '', done && ev.gearNote ? ev.gearNote : ''].filter(Boolean).join(' ');
     linkBtn.hidden = !o.link(); textBtn.hidden = !o.text();
     say();
     TABS.forEach(function (t) { dirty[t[0]] = true; });

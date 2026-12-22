@@ -156,7 +156,7 @@ export function raidView(list, sum, current, onPick) {
     const name = el('th', { scope: 'row' }, open, pull ? el('span', { className: 'pull' }, ' ' + pull) : null,
       el('span', { className: 'ph' }, resultTag(r), boss && x.ev.pctNote ? el('span', { className: 'hint' }, ' ' + pctText(x.ev.bossPct) + ' of the sim on the boss alone') : null, cost ? el('span', { className: 'hint' }, ' ' + cost) : null));
     const tr = el('tr', { className: 'go' + (x === current ? ' on' : '') }, name, wide(el('td', null, resultTag(r))),
-      td(clock(r.dur)), td(num(ev.dps)), withSim ? wide(simCell(x, num(ev.simDps))) : null, withSim ? simCell(x, pctText(ev.pct)) : null,
+      td(clock(r.dur)), td(num(ev.dps)), withSim ? wide(simCell(x, num(ev.simDps))) : null, withSim ? simCell(x, pctText(ev.pct) && ev.gearNote ? pctText(ev.pct) + ' *' : pctText(ev.pct)) : null,
       boss ? wide(simCell(x, ev.pctNote ? pctText(ev.bossPct) : '')) : null, withSim ? wide(el('td', { className: 'cost' }, cost)) : null);
     if (x === current) open.setAttribute('aria-current', 'true');
     tr.addEventListener('click', function () { onPick(x); });      // the button inside bubbles up to here
@@ -172,7 +172,7 @@ export function raidView(list, sum, current, onPick) {
   const foot = el('tfoot', null, el('tr', null, el('th', { scope: 'row' }, 'Average'), wide(el('td')), td(clock(time / list.length)), td(num(you)),
     withSim ? wide(td(ready ? num(sims) : '…')) : null, withSim ? td(ready ? pctText(sum.avgPct) || '-' : '…') : null, boss ? wide(el('td')) : null, withSim ? wide(el('td')) : null));
   frag.append(el('div', { className: 'scroll' }, el('table', { className: 'raidtable' }, el('thead', null, head), body, foot)));
-  frag.append(el('p', { className: 'hint' }, 'Click a fight for its details. Averages count longer fights more.' + (withSim && ready && sum.avgOf ? ' The average % of the sim is over the ' + sum.avgOf + '.' : '') + (boss ? ' Boss alone: the share of the sim with your damage on the boss only, for fights where a part of it went to adds.' : '')));
+  frag.append(el('p', { className: 'hint' }, 'Click a fight for its details. Averages count longer fights more.' + (withSim && ready && sum.avgOf ? ' The average % of the sim is over the ' + sum.avgOf + '.' : '') + (boss ? ' Boss alone: the share of the sim with your damage on the boss only, for fights where a part of it went to adds.' : '') + (withSim && list.some(function (x) { return !!x.ev.gearNote; }) ? ' * The gear in the log could not be read: the sim played with its usual gear for the build.' : '')));
   return frag;
 }
 

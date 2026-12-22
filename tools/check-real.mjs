@@ -35,7 +35,9 @@ class FakeWorker {
 
 // ---------- the saved answers as the API ----------
 const sortKeys = (v) => (Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])])) : v);
-const keyOf = (body) => JSON.stringify([String(body.query || ''), sortKeys(body.variables || {})]);
+// fields asked for since the answers were saved: left out of the match (the saved answers simply lack them)
+const ADDED = [/\s*gameZone \{ id name \}/g];
+const keyOf = (body) => JSON.stringify([ADDED.reduce((q, re) => q.replace(re, ''), String(body.query || '')), sortKeys(body.variables || {})]);
 const short = (v) => JSON.stringify(v).replace(/"code":"[^"]*",?/, '').slice(0, 260);
 
 function savedFetch(saved, misses, calls) {
@@ -114,6 +116,9 @@ async function main() {
     lap('loadRecords', s);
     ok(records.length === fights.length, w.name + ': ' + records.length + ' records for ' + fights.length + ' fights');
     s = Date.now();
+    ok(records.every((r) => r.zone === 'Hyjal Summit'), w.name + ': zones ' + [...new Set(records.map((r) => r.zone))].join(', '));
+    // only own buffs in this log: every pull, also those after a wipe with fewer than two buffs at the pull
+    ok(records.every((r) => r.auras.others === false), w.name + ': others\' buffs decided per pull: ' + records.filter((r) => r.auras.others !== false).map((r) => r.uid).join(', '));
     const list = records.map((record) => ({ record, character: character.guessCharacter(record, { records }) }));
     lap('guessCharacter', s);
     people.push({ w, list });

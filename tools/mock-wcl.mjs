@@ -640,7 +640,7 @@ export const SCENARIOS = {
       return rep.done();
     },
   },
-  worldBuff: { text: 'A buff the sim does not know', make: () => oneFight({ build: 'wrack_ds', auras: [[1304678, 'Might of Stormwind'], [1304594, "Warchief's Blessing"], [11390, 'Arcane Elixir'], [3593, 'Elixir of Fortitude'], [1400001, '<b>Blessing</b> of the Training Dummy']] }) },
+  worldBuff: { text: 'The world buff, and buffs the sim does not know', make: () => oneFight({ build: 'wrack_ds', auras: [[1304678, 'Might of Stormwind'], [1304594, "Warchief's Blessing"], [11390, 'Arcane Elixir'], [3593, 'Elixir of Fortitude'], [1400001, '<b>Blessing</b> of the Training Dummy']] }) },
   // ---- for the reviews ----
   hpPercent: { text: "The boss's health in percent", make: () => oneFight({ build: 'wrack_ds', fight: { hp: 'percent' } }) },
   hpNone: { text: "No health in the log", make: () => oneFight({ build: 'wrack_ds', fight: { hp: 'none' } }) },

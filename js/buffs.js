@@ -34,6 +34,8 @@ export const BUFF_MAP = Object.freeze([
   B('atieshDruid', 'Atiesh aura (Druid)', [28145]),
   B('darkInspiration', 'Dark Inspiration', [1326168]),                                                // by id only: the Priest's talent has the same name
   B('bloodPact', 'Blood Pact (another Warlock)', [6307, 7804, 7805, 11766, 11767], { names: ['Blood Pact'] }),
+  // the staff's Use (+20 Intellect, 15 min). Yours shows the same aura: the sim then leaves your staff's own Use out, the same +20 either way
+  B('headmastersCharge', "Headmaster's Charge (party member)", [18264], { names: ["Headmaster's Charge"] }),
   B('powerInfusion', 'Power Infusion', [10060], { seen: 'any', each: 15, names: ['Power Infusion'] }),
 
   C('flaskSupremePower', 'Flask of Supreme Power', [17628], { usual: true, names: ['Supreme Power', 'Flask of Supreme Power'] }),
@@ -76,6 +78,8 @@ export const BUFF_MAP = Object.freeze([
   C('denseDynamite', 'Dense Dynamite', [23063], { seen: 'use', group: 'explosive', engineering: true, names: ['Dense Dynamite'] }),
   C('thoriumGrenade', 'Thorium Grenade', [19769], { seen: 'use', group: 'explosive', engineering: true, names: ['Thorium Grenade'] }),
   C('demonicRune', 'Demonic / Dark Rune', [16666, 27869], { usual: true, seen: 'use', names: ['Demonic Rune', 'Dark Rune'] }),
+  // world buff: the buff the player sees (16609 / 460939) and its hidden aura that does the work (1304594 / 1304678); not in a raid instance
+  C('worldBuff', "Warchief's Blessing / Might of Stormwind", [16609, 460939, 1304594, 1304678], { noRaid: true, names: ["Warchief's Blessing", 'Might of Stormwind'] }),
 
   D('sunderArmor', 'Sunder Armor', [7386, 7405, 8380, 11596, 11597], { usual: true, names: ['Sunder Armor'] }),
   D('exposeArmor', 'Expose Armor', [8647, 8649, 8650, 11197, 11198], { names: ['Expose Armor'] }),
@@ -207,6 +211,7 @@ export function buffsFrom(record) {
     if (x.skip) { skipped.push(`${x.name} is not counted: ${x.skip}.`); continue; }
     if (x.key === 'bloodPact' && ownImp) continue;                // your own Imp's
     if (x.hyjal && typeof r.zone === 'string' && r.zone && !/hyjal|barrow deeps/i.test(r.zone)) { skipped.push(`${x.name} is not counted: it only works in Mount Hyjal, Hyjal Summit and the Barrow Deeps.`); continue; }
+    if (x.noRaid && Number(r.size) > 5) { skipped.push(`${x.name} is not counted: it has no effect in a raid instance.`); continue; }
     if (!x.seen && s <= PARTLY[1]) part.set(x, s); else on.add(x);
     if (x.each && dur) out.counts[x.key] = Math.max(1, Math.min(5, Math.round((s * dur) / x.each)));
     if (x.hyjal && !(typeof r.zone === 'string' && r.zone)) out.notes.push(`${x.name} is counted as if the fight was in Mount Hyjal or the Barrow Deeps.`);

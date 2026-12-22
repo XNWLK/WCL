@@ -6,9 +6,9 @@ import { buffsFrom, simBuffs } from './buffs.js';
 /** The sim's ready builds (key, name, demon, sacrificed demon, talents). */
 export const BUILDS = [
   { key: 'demo_pact_succ_sb', name: 'Shadow Demo', pet: 'succubus', sacrifice: 'imp',
-    talents: { suppression: 1, improvedCorruption: 1, demonicEmbrace: 3, unholyPower: 5, felVitality: 3, demonicEnergies: 1, demonicSacrifice: 1, improvedSayaad: 3, decimation: 2, demonicBrand: 3, soulLink: 1, demonicKnowledge: 3, masterDemonologist: 5, demonicPact: 1, improvedShadowBolt: 5, bane: 5, ruin: 5, agonizingFlames: 3 } },
+    talents: { suppression: 1, improvedCorruption: 1, unholyPower: 5, felVitality: 3, demonicEnergies: 2, demonicSacrifice: 1, improvedSayaad: 2, masterSummoner: 2, decimation: 2, demonicBrand: 3, felDomination: 1, soulLink: 1, demonicKnowledge: 3, masterDemonologist: 5, demonicPact: 1, improvedShadowBolt: 5, bane: 5, ruin: 5, agonizingFlames: 3 } },
   { key: 'demo_pact_fire', name: 'Fire Demo', pet: 'imp', sacrifice: 'succubus',
-    talents: { suppression: 1, improvedCorruption: 1, demonicEmbrace: 2, unholyPower: 5, improvedImp: 3, felVitality: 3, demonicEnergies: 2, demonicSacrifice: 1, decimation: 2, demonicBrand: 3, soulLink: 1, demonicKnowledge: 3, masterDemonologist: 5, demonicPact: 1, bane: 5, cataclysm: 3, aftermath: 2, ruin: 5, agonizingFlames: 3 } },
+    talents: { suppression: 1, improvedCorruption: 1, unholyPower: 5, improvedImp: 3, felVitality: 3, demonicEnergies: 2, demonicSacrifice: 1, masterSummoner: 2, decimation: 2, demonicBrand: 2, felDomination: 1, soulLink: 1, demonicKnowledge: 3, masterDemonologist: 5, demonicPact: 1, bane: 5, cataclysm: 3, aftermath: 2, ruin: 5, agonizingFlames: 3 } },
   { key: 'destro_incin_succ', name: 'Incinerate Pandemic', pet: 'succubus', sacrifice: null,
     talents: { suppression: 5, improvedCorruption: 5, pandemic: 3, improvedLifeTap: 2, amplifyCurse: 1, malevolence: 2, bane: 5, cataclysm: 3, aftermath: 5, ruin: 5, shadowburn: 1, agonizingFlames: 3, conflagrate: 1, baneOfHavoc: 1, fireAndBrimstone: 3, shadowAndFlame: 5, incinerate: 1 } },
   { key: 'destro_incin_ds', name: 'Incinerate DS', pet: null, sacrifice: 'succubus',

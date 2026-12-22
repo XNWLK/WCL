@@ -651,6 +651,26 @@ const rec = (events, fight) => { const r = full(events, fight); for (const d of 
     ok(seen.othersSeen === true && seen.buffs.includes('arcaneIntellect') && !seen.buffs.includes('markOfTheWild'), 'others seen: only what the log shows');
     const five = buffsFrom({ ...alone, size: 5 });
     ok(five.othersSeen === false && !five.buffs.length && five.notes.some((n) => /none are counted/.test(n)), 'a group of 5 without others\' buffs: none counted');
+    { // a pull after a wipe (fewer than two buffs): the report's other pulls decide
+      const before = comb(at(-200), [own(17628, 'Supreme Power'), own(11474, 'Shadow Power')], { fight: 1 });
+      const wiped = (l) => rec({ combatant: [before, comb(at(0), l)] }).auras;
+      const one = wiped([own(17628, 'Supreme Power')]), none = wiped([]);
+      same([one.others, one.fromReport, none.others, none.fromReport], [false, true, false, true], 'one or no buff after a wipe: the other pulls show only own buffs');
+      same(rec({ combatant: [comb(at(-200), [own(17628, 'x'), A(10157, 'Arcane Intellect')], { fight: 1 }), comb(at(0), [own(17628, 'Supreme Power')])] }).auras.others, null, 'another pull shows others\' buffs: not decided from the report');
+      same(rec({ combatant: [comb(at(-200), [own(17628, 'x')], { fight: 1 }), comb(at(0), [own(17628, 'Supreme Power')])] }).auras.others, null, 'no pull with two buffs: not known');
+      same(rec({ combatant: [before, comb(at(0), [A(10157, 'Arcane Intellect')])] }).auras.others, true, 'this pull shows another\'s buff: seen');
+    }
+  }
+  { // the fight's own zone (a report can hold several raids), else the report's
+    const z = (fz, rz) => buildRecord({ ...rep, zone: rz === undefined ? rep.zone : rz }, { ...B, zone: fz }, player, {}).zone;
+    same([z('Hyjal Summit', { id: 1, name: 'Onyxia\'s Lair' }), z(null, { id: 1, name: 'Onyxia\'s Lair' }), z(undefined, null), z(5, null)], ['Hyjal Summit', 'Onyxia\'s Lair', null, null], 'zone of the record');
+    const flask = (zone) => buffsFrom({ ...rec({ combatant: [comb(at(0), [{ source: 1, ability: 1293741, stacks: 1, name: 'x' }, { source: 1, ability: 11474, stacks: 1, name: 'Shadow Power' }])] }), zone });
+    const ony = flask('Onyxia\'s Lair'), hy = flask('Hyjal Summit');
+    ok(!ony.consumables.includes('flaskNaturalAggression') && ony.notes.some((n) => /only works in Mount Hyjal/.test(n)), 'a Hyjal flask in Onyxia\'s Lair: not counted');
+    ok(hy.consumables.includes('flaskNaturalAggression') && !hy.notes.some((n) => /as if the fight was/.test(n)), 'in Hyjal: counted, no note');
+    const wb = (size) => buffsFrom({ ...rec({ combatant: [comb(at(0), [{ source: 1, ability: 1304678, stacks: 1, name: 'Might of Stormwind' }, { source: 1, ability: 11474, stacks: 1, name: 'Shadow Power' }])] }), size });
+    const wr = wb(20), wd = wb(5);
+    ok(!wr.consumables.includes('worldBuff') && wr.notes.some((n) => /no effect in a raid instance/.test(n)) && wd.consumables.includes('worldBuff'), 'world buff: not in a raid, counted in a dungeon');
   }
   // a dungeon run: the list comes once, at the first boss pull or at the run's start
   const [one, two] = [rep.fights[2], rep.fights[3]];

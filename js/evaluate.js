@@ -788,6 +788,9 @@ export function evaluate(record, sim, SPELLS) {
   const sorted = arr(sim && sim.sorted).filter(isNum), mark = ev.betterOf === 'boss' ? ev.bossDps : A.dps;
   if (sorted.length) ev.better = 100 * sorted.filter(x => x < mark).length / sorted.length;
   ev.pctNote = sim && adds !== null && adds >= 0.05 ? Math.round(ev.pct) + '% of the sim counts your damage on adds too (' + share(A.total - A.bossDmg, A.total) + ' of it); on the boss alone: ' + Math.round(ev.bossPct) + '%.' : '';
+  // the log's gear could not be turned into the sim's: the sim played with its usual gear for the build, and the % compares with that
+  const gi = sim && sim.gearInfo && typeof sim.gearInfo === 'object' ? sim.gearInfo : null;
+  ev.gearNote = gi && sim.gearUsed !== 'log' ? 'The gear in the log could not be read (' + num(gi.known) + ' items found in the sim\'s list, ' + arr(gi.unknown).length + ' not): the sim played with its usual gear for this build, so the % compares you with that.' : '';
   ev.opener = !A.noCasts ? { late: A.late > 0, first: A.late > 0 ? A.late : null } : null;
   ev.dotWindow = { seconds: A.winAlive, full: A.winFull, spans: A.win.slice(0, 20).map(iv => [Math.round(iv[0] * 10) / 10, Math.round(iv[1] * 10) / 10]), why: A.winFull ? '' : A.winWhy, bosses: A.bossesHit, main: A.mainBoss };
   ev.channels = A.channels.map(c => Object.assign({}, c, { shortest: c.shortest.slice(0, 6) }));

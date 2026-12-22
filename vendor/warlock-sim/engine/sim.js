@@ -5,7 +5,8 @@ window.WL = window.WL || {};
 
 // Round 311 (speed; the numbers are the same bit for bit): WL, Math and Infinity are parameters of this function, so the engine does not
 // look them up as globals all the time (slow in the vm context the tools load the engine into).
-(function (WL, Math, Infinity) {
+// 2026-12-18 (speed; the same numbers bit for bit): so are Object, Array, isFinite, Float64Array and Int32Array (used in every fight).
+(function (WL, Math, Infinity, Object, Array, isFinite, Float64Array, Int32Array) {
   // ---------- events and a tiny binary heap ----------
   // Round 311: every event has the same fields, so the heap reads one kind of object. inst also holds a decision's token, i the
   // number of a tick, gen the pet's / timer's generation or (dotTickX) the target, x what only a few kinds need.
@@ -133,6 +134,28 @@ window.WL = window.WL || {};
     P0.ROT = WL.effectiveRotation(build, cfg);
     P0.ACTS = P0.ROT.map(function (k) { return WL.actionOf(k, build); });
     P0.prio = WL.prioOf(build);
+    // 2026-12-18 (speed; the same numbers bit for bit): more of what each fight worked out at its start the same way in every fight
+    // of a run (from the settings, the worn effects and the priority only); the fight takes it from here. Nothing in it is changed.
+    var cb = cfg.combat, CL = P0.conList;
+    P0.DIST = WL.fightDistance(cfg);                                    // fight.distance (DIST)
+    P0.spiR = cb.fsrSeconds > 0 ? WL.spiritRegen2s(cb, stats.spi) / 2 : 0;   // SPI_REGEN when the 5-second rule is on
+    P0.spPot = CL.filter(function (c) { return c.spPotion && WL.consumableHolds(cfg, c); })[0] || null;
+    P0.manaItems = CL.filter(function (c) { return c.manaRestore; });
+    P0.manaCds = P0.manaItems.map(function (c) { return 'cd:' + c.cdGroup; });
+    P0.explosives = CL.filter(function (c) { return c.explosive && WL.inReach(cfg, WL.reachOf(c.explosive.range || 0, c.explosive.radius || 0)); });
+    P0.DRG = CL.filter(function (c) { return c.guardian; })[0] || null;
+    P0.REV = P0.EPR.filter(function (x) { return x.fx.proc.kind === 'crit'; })[0] || null;
+    P0.TRC = P0.TRK.some(function (x) { return x.fx.proc && x.fx.proc.onCurse; });
+    P0.TRA = P0.TRK.some(function (x) { return x.fx.proc && x.fx.proc.areaCastPerTarget && x.fx.proc.kind === 'sp'; });
+    P0.hasFill = P0.ACTS.some(function (a) { return a && (a.filler || a.preFiller); });
+    P0.auraPush = Object.keys(cfg.buffs || {}).reduce(function (a, k) { var b = cfg.buffs[k]; return a + (b.on && b.pushbackResistPct ? b.pushbackResistPct : 0); }, 0);
+    P0.threatBuffs = (function () {                                     // THREAT_BUFFS
+      var m = 1, best = {};
+      buffList.forEach(function (b) { if (!b.threatPct) return; if (b.group) best[b.group] = Math.max(best[b.group] || 0, b.threatPct); else m *= 1 - b.threatPct / 100; });
+      Object.keys(best).forEach(function (g) { m *= 1 - best[g] / 100; });
+      return m;
+    })();
+    P0.tlSrc = cfg.options && cfg.options.activesPolicy === 'custom' ? WL.activesTimelineOf(cfg) : null;   // the custom timeline's rows
     return P0;
   }
   // Auras of the uptime table by number: the buffs first (BUFFS), then DoTs, extra targets' DoTs / debuffs and trinkets as they come.
@@ -146,7 +169,7 @@ window.WL = window.WL || {};
   // A resist profile (WL.spellResist / WL.petResist) ready to roll: roll = throw the dice, c = the steps' added-up chances, f = their
   // factors, pct / v = their percent and its place in the vulnerable-hit counts; exp = the expected factor (the DoT check).
   function profileOf(P0, pr) {
-    var d = pr.dist, n = d.length, acc = 0, o = { landP: pr.landP, flat: pr.flat, roll: n > 1 || !!d[0].pct, n: n, c: [], f: [], pct: [], v: [], exp: 0 };
+    var d = pr.dist, n = d.length, acc = 0, o = { R: pr.R, landP: pr.landP, flat: pr.flat, roll: n > 1 || !!d[0].pct, n: n, c: [], f: [], pct: [], v: [], exp: 0 };   // R: round 358 (a binary spell's Spell Pierce hit) [A151]
     for (var i = 0; i < n; i++) {
       acc += d[i].p; o.c.push(acc); o.f.push(1 + d[i].pct / 100); o.pct.push(d[i].pct);
       var k = String(d[i].pct), v = P0.VPX[k]; if (v === undefined) { v = P0.VPX[k] = P0.VP.length; P0.VP.push(d[i].pct); }
@@ -195,11 +218,12 @@ window.WL = window.WL || {};
               push: WL.makeRng(seed0 ^ 0x61C88647),                                                    // damage taken / pushback (own stream, round 78)
               tank: WL.makeRng(seed0 ^ 0x5BD1E995) };                                                  // round 330: the boss's hits on the tank / Fire Shield (own stream) [A139]
     var dur = opt.duration || cfg.fight.duration, cb = cfg.combat;                                    // per-fight length [A56]
+    var EXEC_PCT = cfg.fight.executePct;                                 // 2026-12-18 (speed): read once (the settings do not change in a fight)
     // Round 331 (user: "grim reach and destructive reach aren't implemented") [A146]: your distance to the boss (fight.distance,
     // yards; every enemy of the fight stands there, your demon goes to the boss). A spell is cast only when its reach (spell
     // table e.reach: range with Grim Reach / Destructive Reach, Hellfire's radius, Rain of Fire's range + radius) is at least
     // that: inRange() in canCastNow, so the priority falls through to the next action as it does for movement. 0 = off.
-    var DIST = WL.fightDistance(cfg);
+    var DIST = P0.DIST;                                                  // WL.fightDistance(cfg) (2026-12-18: found once a run)
     function inRange(k) {
       if (!DIST) return true;
       var e = table[k]; if (!e) return true;                             // not a spell (pet swap, trinket action)
@@ -233,6 +257,8 @@ window.WL = window.WL || {};
     // Cheat mode (round 166, user): a ticked spell always hits / always crits. The dice are still thrown, so every other
     // roll stays where it was. Keys: spell keys, 'pet:firebolt', 'pet:lashOfPain', 'pet:melee'.
     var CH = (cfg.options && cfg.options.cheat) || {}, CHH = CH.hit || {}, CHC = CH.crit || {};
+    // 2026-12-18 (speed): CHH_ON / CHC_ON = is any spell ticked at all; when not, the rolls skip the look-up (it found nothing).
+    var CHH_ON = false, CHC_ON = false, chq; for (chq in CHH) { CHH_ON = true; break; } for (chq in CHC) { CHC_ON = true; break; }
     // Wrack (patch of 2026-11-10): while you channel it, the DoTs in dotSpeedSpells tick dotSpeedPct faster on the boss
     // without getting shorter. Default since round 202 (user's choice), wrackMode 'halfway': each DoT keeps its normal ticks
     // and gets an extra tick at every half-way point between two of its normal ticks that falls inside a Wrack channel.
@@ -275,8 +301,22 @@ window.WL = window.WL || {};
       else t = S.t + te - d.xp;
       if (t < d.expires - 1e-6) H.push(new Ev(t, 0, 'wrackX', key, d.inst, 0, d.xg, null));
     }
-    function missRoll(k) { var x = R.hit() * 100; return !CHH[k] && x >= (TRX ? hitNow() : stats.hitPct); }   // round 209: + trinket hit
-    function critRoll(k, pct, ti) { var x = R.crit() * 100; return !!CHC[k] || x < pct + (TRX ? trCrit(k, ti) : 0); }   // + trinket crit (round 166); ti > 1: an extra target (round 241)
+    function missRoll(k, ti) { var x = R.hit() * 100; return !(CHH_ON && CHH[k]) && x >= binHit(k, ti, TRX ? hitNow() : stats.hitPct); }   // round 209: + trinket hit; round 358: ti, + a binary spell's Spell Pierce hit
+    // Round 358 (2026-12-15, a public combat-log study, EV-0301; Xn: "yes") [A151]: a binary spell (WL.RESIST_RULES binary)
+    // hits 1/6% more per point of Spell Pierce beyond the target's resistance (its R below 0, the same R its resist rolls
+    // use: target ti's own Curse of the Elements, Eye of Moam), up to combat.maxHitPct. Other spells, item procs and demons:
+    // none. No Spell Pierce (stats.pierce 0): R never goes below 0, nothing to do. Until 2026-12-15 Pierce changed only damage.
+    function binHit(k, ti, h) {
+      if (!(stats.pierce > 0)) return h;
+      var rl = WL.RESIST_RULES[k]; if (!rl || !rl.binary || !SPELLS[k]) return h;
+      var ex = WL.binaryPierceHit(resProf(SPELLS[k].school, ti || 0, false, k).R);
+      return ex > 0 ? Math.min(cb.maxHitPct, h + ex) : h;
+    }
+    // Round 377: crit while the boss is below a share of its health (Blackthorne Boots: 6% below 25%); extra targets follow the
+    // boss's health line [A24]. LC = null without such an item: nothing changes.
+    var LC = stats.lowCrit && stats.lowCrit.length ? stats.lowCrit : null;
+    function lowCrit() { var c = 0; for (var i = 0; i < LC.length; i++) if (S.targetHpPct < LC[i].belowPct) c += LC[i].pct; return c; }
+    function critRoll(k, pct, ti) { var x = R.crit() * 100; return !!(CHC_ON && CHC[k]) || x < pct + (TRX ? trCrit(k, ti) : 0) + (LC ? lowCrit() : 0); }   // + trinket crit (round 166); ti > 1: an extra target (round 241)
     function L(type, spell, extra) {
       if (!logOn) return;
       var e = { t: +S.t.toFixed(3), type: type, spell: spell, mana: Math.round(S.mana) };
@@ -291,8 +331,17 @@ window.WL = window.WL || {};
     S.ready = function (k) { var c = S.cds[k]; return !c || c <= S.t + EPS; };
     S.buff = function (n) { return BU[n] > S.t + EPS; };
     S.dotLeft = function (k) { var d = S.dots[k]; return d && d.expires > S.t + EPS ? d.expires - S.t : 0; };
-    var HF0 = 1 + stats.hastePct / 100, HF1 = HF0 * K.bk;                   // haste factor without / with Berserking (round 311; again after a pet swap)
+    // Round 359 (2026-12-15, a public combat-log study, EV-0302; Xn: "yes") [A153]: × stats.speedMult, the world buff's 15% (1
+    // without it), a factor of its own like Berserking's (rounds 1–358: 1 + hastePct / 100 alone).
+    var HF0 = (1 + stats.hastePct / 100) * (stats.speedMult || 1), HF1 = HF0 * K.bk;   // haste factor without / with Berserking (round 311; again after a pet swap)
     S.hasteFactor = function () { return BU.berserking > S.t + EPS ? HF1 : HF0; };
+    // Round 359 (2026-12-15, a public combat-log study, EV-0302; Xn: "yes") [A152]: your demon casts and swings at your speed from
+    // your Berserking (10%) and the world buff (15%) — measured: Firebolt 1.98 → 1.82 s under Berserking, 2.00 → 1.74 s with the
+    // world buff; swings the same. Your gear / consumable haste (hastePct, the Spellstone) is NOT given to it (not measured).
+    // A cast or the next swing is timed by the factor at the moment it is scheduled (a Berserking that starts or ends during
+    // it does not change it). Rounds 1–358: fixed 2.0 s Firebolt and swing intervals. Not the Arcanite Dragonling (a guardian).
+    var PF0 = stats.speedMult || 1, PF1 = PF0 * K.bk;
+    function petSpeed() { return BU.berserking > S.t + EPS ? PF1 : PF0; }
     S.castTime = function (k) {
       var c = table[k].cast;
       if (k === 'soulFire' && BU.decimation > S.t + EPS) c *= K.decCast;   // [A23]
@@ -360,7 +409,7 @@ window.WL = window.WL || {};
     // Spirit regeneration per second outside the 5-second rule: WL.spiritRegen2s per 2 s (round 332b: 6.25 + Spirit / 8 a
     // second above 50 Spirit, Spirit / 4 up to 50 [A148]), accrued continuously like MP5. combat.fsrSeconds 0 / missing = no
     // Spirit regeneration in combat (the rule of rounds 1–113).
-    var FSR = cb.fsrSeconds > 0 ? cb.fsrSeconds : 0, SPI_REGEN = FSR ? WL.spiritRegen2s(cb, stats.spi) / 2 : 0;
+    var FSR = cb.fsrSeconds > 0 ? cb.fsrSeconds : 0, SPI_REGEN = FSR ? P0.spiR : 0;   // P0.spiR: WL.spiritRegen2s(cb, stats.spi) / 2 (2026-12-18)
     function spiritRegen(a, b) {                           // over [a, b], with S.lastSpend fixed during it
       if (S.lastSpend === -Infinity) return;               // nothing spent yet: mana is full (the first cast's cost is booked at its start)
       // Round 117 (user): no Spirit regeneration while you channel (drains, Wrack) — the 5 s still count from the start of the
@@ -486,14 +535,16 @@ window.WL = window.WL || {};
     var armorRed = P0.armorRed, buffList = P0.buffList, PI = P0.PI;
     var manaBuffs = buffList.filter(function (b) { return b.tide || b.innervate; }).map(function (b) { return { b: b, left: Math.max(1, Math.round(b.count || 1)), until: 0 }; });   // round 157: count
     // ---------- health (round 119, user) [A83] ----------
-    // Your health starts full. It pays for Life Tap (424), Hellfire's ticks on yourself, the Demonic Rune (800) and the Goblin
+    // Your health starts full. It pays for Life Tap (424 + Spirit, round 368), Hellfire's ticks on yourself, the Demonic Rune (800) and the Goblin
     // Sapper; it comes back from the healing setting (fight.healAmount every fight.healEvery s), from Drain Life, Siphon Life,
     // Death Coil and Touch of the Grave (their damage × fight.leechFactor since round 318), from the Felhunter sacrifice and
     // (round 318) from health regeneration ticks (HP5 of worn items and, round 330, Demon Armor; a Troll's in-combat share). Nothing may take you to 0: a Life Tap
     // waits for health, a rune / Sapper is not used, Hellfire is only started when the whole channel is affordable (counting
     // the heals due during it) and ends early if the next tick would kill you. Damage from the boss is not modelled.
     var HEAL = cfg.fight.healAmount > 0 && cfg.fight.healEvery > 0 ? { amt: cfg.fight.healAmount, every: cfg.fight.healEvery } : null;
-    var TAP_HP = SPELLS.lifeTap.healthCost || 0;
+    // round 368 (game data 1.60.1.71542, Xn: fix): Life Tap costs (rank value + Spirit) health — the same Spirit its mana uses
+    // (gear, buffs, trinket Spirit); Improved Life Tap raises only the mana (was: a flat 424 health).
+    function tapHp() { return (SPELLS.lifeTap.healthCost || 0) + stats.spi + (TRX ? trSpi() : 0); }
     // Round 318 (user: "do all 4"; public evidence notes (Forever, 2026-10-04 … 12-02)) [A83]: a leech heals its damage × the
     // factor the target sets (fight.leechFactor; a crit's heal follows the crit's damage, the heal never crits on its own).
     var LEECH_F = isFinite(cfg.fight.leechFactor) && cfg.fight.leechFactor >= 0 ? +cfg.fight.leechFactor : WL.DEFAULT_CONFIG.fight.leechFactor;
@@ -506,7 +557,7 @@ window.WL = window.WL || {};
       if (SHIELD && src === 'self') amt = shieldAbsorb(amt);                   // round 330e: the Voidwalker's Sacrifice shield [A142]
       S.health -= amt; res.health[src] += amt; if (S.health < res.health.min) res.health.min = S.health;
     }
-    function canTap() { return S.health > TAP_HP; }
+    function canTap() { return S.health > tapHp(); }
     // Round 132 (user): Molten Skin and Soul Link reduce the damage you take from your own Hellfire. Molten Skin: "Reduces
     // all damage taken by 2 / 4 / 6 / 8 / 10%". Soul Link: "30% of all damage taken by the caster is taken by your … Demon
     // instead" — only while a demon is out (stats.petActive: not after Demonic Sacrifice, and a pet swap changes it). The two
@@ -524,12 +575,7 @@ window.WL = window.WL || {};
     // Suppression (4% per point) and by threat buffs (none left: Tranquil Air Totem until round 149, Salvation until round 184). Your pet's damage is the
     // pet's threat, not yours. Not counted: threat from healing yourself, from mana gains and from applying curses.
     // Threat buffs of one `group` do not stack (round 125, user: Blessing of Salvation / Tranquil Air Totem; none share one now).
-    var THREAT_BUFFS = (function () {
-      var m = 1, best = {};
-      buffList.forEach(function (b) { if (!b.threatPct) return; if (b.group) best[b.group] = Math.max(best[b.group] || 0, b.threatPct); else m *= 1 - b.threatPct / 100; });
-      Object.keys(best).forEach(function (g) { m *= 1 - best[g] / 100; });
-      return m;
-    })();
+    var THREAT_BUFFS = P0.threatBuffs;                                    // 2026-12-18: worked out in prep (the same way)
     var THREAT_ALL = (1 - tv('suppression', 'threatPct') / 100) * THREAT_BUFFS;
     function threatMult(bk) {
       var s = SPELLS[bk], m = THREAT_ALL * ((s && s.threatMult) || 1);
@@ -555,8 +601,8 @@ window.WL = window.WL || {};
     }
     // Consumables used during the fight: Spellblasting Potion (SP), mana potions / runes (mana). [A57]
     var conList = P0.conList;
-    var spPot = conList.filter(function (c) { return c.spPotion && WL.consumableHolds(cfg, c); })[0] || null;   // round 237: Elemental Purging only vs Elementals
-    var manaItems = conList.filter(function (c) { return c.manaRestore; }), manaCds = manaItems.map(function (c) { return 'cd:' + c.cdGroup; });
+    var spPot = P0.spPot;                                                // round 237: Elemental Purging only vs Elementals (2026-12-18: found in prep)
+    var manaItems = P0.manaItems, manaCds = P0.manaCds;                  // the mana potions / runes and their cooldown keys (2026-12-18: found in prep)
     function potSp() { return spPot && BU.spPotion > S.t + EPS ? spPot.spPotion.sp : 0; }
     // When the short cooldowns are popped for the first time (round 87, user; options.activesPolicy, A77): racial
     // cooldown, Spellblasting potion, Power Infusion. Once open, each is used again whenever it is ready.
@@ -576,7 +622,7 @@ window.WL = window.WL || {};
     var ACT_TL = null;                                                     // custom timeline: slot → { t: sorted times, i: next one }
     if (ACT_POL === 'custom') {
       ACT_TL = {};
-      var tlSrc = WL.activesTimelineOf(cfg);
+      var tlSrc = P0.tlSrc;                                              // WL.activesTimelineOf(cfg) (2026-12-18: found in prep)
       // 'exec' becomes this fight's own execute second; 'doom' stays open until the explosion is due (round 120)
       Object.keys(tlSrc).forEach(function (k) { ACT_TL[k] = { t: tlSrc[k].map(function (x) { return x === 'exec' ? WL.cdTime(x, cfg, dur) : x; }), i: 0 }; });
     }
@@ -716,7 +762,7 @@ window.WL = window.WL || {};
     // talents), spell hit roll, crit at the character-sheet crit ×1.5, Curse of the Elements applies.
     // Round 331 [A146]: only those that reach the boss at your distance (fight.distance): the Sapper within its radius around
     // you, Dense Dynamite / Thorium Grenade within their range to the aimed spot + radius (WL.reachOf).
-    var explosives = conList.filter(function (c) { return c.explosive && WL.inReach(cfg, WL.reachOf(c.explosive.range || 0, c.explosive.radius || 0)); });
+    var explosives = P0.explosives;                                      // the ticked ones that reach the boss (2026-12-18: found in prep)
     function useExplosive() {
       if (S.t >= dur - EPS) return false;
       for (var i = 0; i < explosives.length; i++) {
@@ -756,7 +802,7 @@ window.WL = window.WL || {};
     // threat of yours (keyInfo grd). Flame Buffet's stacks on the boss (drgStacks, up to 5, 45 s from the last one) add
     // perStack × the spell's coefficient a stack to every Fire hit and tick on the boss (fbAdd), after its own amount and before
     // Curse of the Elements, resists and the crit; the Imp's Fire Demonic Brand counts it as spell power (brandProc).
-    var DRG = conList.filter(function (c) { return c.guardian; })[0] || null, DG = null;
+    var DRG = P0.DRG, DG = null;                                         // 2026-12-18: found in prep
     var DRK = DRG ? 'item:' + DRG.key : null, FBK = DRG ? DRG.guardian.flameBuffet.perStack : 0;
     if (DRG) R.drg = WL.makeRng(seed0 ^ 0x7FEB352D);                      // its own dice: the rest of the fight keeps its rolls
     var DRG_AU = DRG ? [auraIx(P0, 'dragonling'), auraIx(P0, 'flameBuffet')] : null;   // uptime / timeline: the dragonling out, its stacks on the boss
@@ -801,8 +847,9 @@ window.WL = window.WL || {};
         var st = drgStacks(), amt = (fb ? drgU(sp.min, sp.max) : sp.dmg) + st * FBK;   // coefficient 1: + perStack a stack, priced on the stacks before it
         if (BU.coe > S.t + EPS) amt *= K.coe;
         var pm = drgResRoll(petRes('fire', 'dragonling')); amt *= pm;       // the boss's resistance after Curse of the Elements, partial resists
-        deal(key, amt, false, false);
-        if (logOn) L('hit', key, Object.assign({ dmg: Math.round(amt), fbStacks: st || undefined }, pm < 1 ? { resistPct: Math.round((1 - pm) * 100) } : {}));
+        var sc = R.drg() * 100 < (g.spellCritPct || 0); if (sc) amt *= g.spellCritMult;   // 2026-12-15: its spells crit (5%, ASSUMED) for 1.5 × [A147]
+        deal(key, amt, sc, false);
+        if (logOn) L('hit', key, Object.assign({ dmg: Math.round(amt), fbStacks: st || undefined, crit: sc || undefined }, pm < 1 ? { resistPct: Math.round((1 - pm) * 100) } : {}));
         if (fb) { DG.stacks = Math.min(sp.maxStacks, st + 1); DG.stackUntil = S.t + sp.stackS; L('debuff', key, { stacks: DG.stacks }); }
       }
       if (fb) DG.fbDue = S.t + drgU(sp.waitMin, sp.waitMax); else DG.brDue = S.t + drgU(sp.waitMin, sp.waitMax);
@@ -815,10 +862,12 @@ window.WL = window.WL || {};
       if (roll < w.missPct + w.dodgePct) { r.misses++; L('miss', DRK, { dodge: roll >= w.missPct || undefined }); }
       else {
         r.landed++;
-        var amt = w.dmg * (1 - armorRed), glance = roll < w.missPct + w.dodgePct + w.glancePct;
+        var amt = w.dmg * (1 - armorRed), glance = roll < w.missPct + w.dodgePct + w.glancePct,
+            crit = !glance && roll < w.missPct + w.dodgePct + w.glancePct + (w.critPct || 0);   // 2026-12-15: a crit row after the glancing blows (5%, ASSUMED) [A147]
         if (glance) { amt *= w.glanceDmgPct / 100; r.glances++; }
-        deal(DRK, amt, false, false);
-        if (logOn) L('hit', DRK, { dmg: Math.round(amt), glance: glance || undefined });
+        if (crit) amt *= w.critMult;
+        deal(DRK, amt, crit, false);
+        if (logOn) L('hit', DRK, { dmg: Math.round(amt), glance: glance || undefined, crit: crit || undefined });
       }
       drgSwingAt(S.t + w.every);
     }
@@ -851,7 +900,7 @@ window.WL = window.WL || {};
     // Dismantle (round 241) [A129]: a hit like a trinket's, against Mechanical bosses only.
     var EPR = P0.EPR, eps = {};
     EPR.forEach(function (x) { eps[x.id] = { until: -1, cdUntil: -1 }; });
-    var REV = EPR.filter(function (x) { return x.fx.proc.kind === 'crit'; })[0] || null;
+    var REV = P0.REV;                                                    // Revelation (2026-12-18: found in prep)
     var TRX = TRK.length > 0 || EPR.length > 0;
     // Other gear with an effect (round 235, user: Blade of Eternal Darkness) [A127]: 'ppmCast' rolls on each landed spell you
     // cast at an enemy (curses, DoT / channel casts included, once per target; never ticks), at procsPerMin × max(minCast,
@@ -879,7 +928,7 @@ window.WL = window.WL || {};
         var amt = (p.min + (p.max - p.min) * R.proc()) * trMult(p);          // round 265: × boss type (Kindling Stave: ×3 against Plants)
         var coe = ti > 1 ? S.xDebLeft(ti, 'coe') > 0 : S.buff('coe');
         if (coe && COE_SCHOOLS[p.school]) amt *= 1 + SPELLS.curseOfElements.dmgTakenPct / 100;
-        var crit = R.crit() * 100 < stats.critPct; if (crit) amt *= cb.critMultiplier;
+        var crit = R.crit() * 100 < stats.critPct + (LC ? lowCrit() : 0); if (crit) amt *= cb.critMultiplier;
         deal(key, amt, crit, false, ti > 1 ? ti : undefined);
         L('hit', key, { dmg: Math.round(amt), crit: crit, mana: p.mana ? g : undefined });
       });
@@ -932,7 +981,7 @@ window.WL = window.WL || {};
       var sc = Array.isArray(u.school) ? WL.pickSchool(u.school, R.proc()) : u.school;   // round 333: Prism of Duality — Nature or Arcane at random [A150]
       if ((ti > 1 ? S.xDebLeft(ti, 'coe') > 0 : S.buff('coe')) && COE_SCHOOLS[sc || 'fire']) amt *= 1 + SPELLS.curseOfElements.dmgTakenPct / 100;   // round 209: not on Holy / Nature
       if (sc === 'physical') amt *= 1 - armorRed;                       // round 241 (user: "implement everything"): Everlook Pathcarver — the boss's armor after debuffs, as for your demon's melee [A129]
-      var crit = R.crit() * 100 < stats.critPct; if (crit) amt *= cb.critMultiplier;
+      var crit = R.crit() * 100 < stats.critPct + (LC ? lowCrit() : 0); if (crit) amt *= cb.critMultiplier;
       deal(key, amt, crit, false, ti > 1 ? ti : undefined);
       if (logOn) L('hit', key, { dmg: Math.round(amt), crit: crit });
     }
@@ -959,7 +1008,7 @@ window.WL = window.WL || {};
         var x = cl[ci], u = x.u, p = x.p, st = TS[x.ix];
         if (u && trUp(x) && (u.kind === 'spDecay' || u.kind === 'spStack')) { st.n++; if (u.kind === 'spStack' && st.n >= u.casts) st.until = -1; }
         if (u && u.kind === 'dmgAfter' && st.pending > 0 && --st.pending === 0) trHit(x, u);
-        if (p && !p.onDamage && !(p.icd && S.t < st.icdUntil - EPS) && x.pon && R.proc() * 100 < procChancePct(p, key)) {   // round 241: onlyVs (Scented Runewood Brooch: Furbolg only)
+        if (p && !p.onDamage && !(p.icd && S.t < st.icdUntil - EPS) && x.pon && !(p.noRoll && p.noRoll[key]) && R.proc() * 100 < procChancePct(p, key)) {   // round 363: noRoll (Prism of Duality: Bane of Doom)   // round 241: onlyVs (Scented Runewood Brooch: Furbolg only)
           if (p.icd) st.icdUntil = S.t + p.icd;                             // Draconic Infused Emblem: 60 s internal cooldown (user, round 209)
           if (p.kind === 'dmg') trHit(x, p);                                // Cursed Murloc Eye (round 209)
           else if (p.kind === 'mana') { var mg = Math.min(p.amount * trMult(p), stats.maxMana - S.mana); S.mana += mg; res.manaFromConsumables = (res.manaFromConsumables || 0) + mg; L('buff', x.fx.name); }   // round 210: Magister's / Devout 5
@@ -1012,7 +1061,7 @@ window.WL = window.WL || {};
         trBuff(x);
       });
     }
-    var TRC = TRK.some(function (x) { return x.fx.proc && x.fx.proc.onCurse; });
+    var TRC = P0.TRC;                                                    // a proc that rolls on curses (2026-12-18: found in prep)
     // round 277 (user: "yes add both"; public evidence notes of live-realm combat logs, Forever, 2026-11-27): a buff proc with areaCastPerTarget rolls once for each enemy in an area cast's
     // area (Rain of Fire; the boss's roll is the usual trOnCast) — Draconic Infused Emblem: 1 − 0.92ⁿ a cast.
     function trOnAreaCast(key) {
@@ -1022,13 +1071,14 @@ window.WL = window.WL || {};
         trBuff(x);
       });
     }
-    var TRA = TRK.some(function (x) { return x.fx.proc && x.fx.proc.areaCastPerTarget && x.fx.proc.kind === 'sp'; });
+    var TRA = P0.TRA;                                                    // 2026-12-18: found in prep
     // Round 314 (a public combat-log study: Draconic Infused Emblem 7.99% on each landed harmful spell hit, every Warlock spell
     // once where it lands, by its hit or its debuff) [A113]: the Emblem (perTarget, kind 'sp') rolls here too; Insight (an
     // enchant with a cd) rolls on a cast at an extra target as on one at the boss — one roll per cast. [A106]
     function trOnLandX(ti, key) {
       P0.trTargetL.forEach(function (x) {
         var p = x.p, st = TS[x.ix];
+        if (p.noRoll && p.noRoll[key]) return;                             // round 363: Prism of Duality never rolls on Bane of Doom
         if (R.proc() * 100 >= procChancePct(p, key)) return;
         if (p.kind === 'dmg') trHit(x, p, ti);
         else if (p.kind === 'castRegen' || p.kind === 'sp') { trBuff(x); }
@@ -1159,7 +1209,7 @@ window.WL = window.WL || {};
     // A binary spell that hit: fully resisted while the target has resistance left (round 239) [A128].
     function binResisted(key, ti) {
       var rl = WL.RESIST_RULES[key];
-      if (!rl || !rl.binary || CHH[key]) return false;
+      if (!rl || !rl.binary || (CHH_ON && CHH[key])) return false;
       var pr = resProf(SPELLS[key].school, ti, false, key);
       return pr.landP < 1 && R.vuln() >= pr.landP;
     }
@@ -1192,7 +1242,7 @@ window.WL = window.WL || {};
     var HAV_T = HAV ? 2 : 0;
     var ROT = P0.ROT, ACTS = P0.ACTS;                                      // round 157: built-in actions and the build's rules
     TRK_APL = ROT.indexOf('activateTrinket') >= 0;                         // round 219
-    var ACT_HASFILL = ACTS.some(function (a) { return a && (a.filler || a.preFiller); });   // round 248: has the priority a filler (the opener rule)?
+    var ACT_HASFILL = P0.hasFill;                                          // round 248: has the priority a filler (the opener rule)? (2026-12-18: found in prep)
     // Decision search (round 186, user: "find the perfect rotation global to global"; tools/explore-oracle.js). Off unless
     // opt.ctl is given. Every decision is numbered: 'd' = a free decision (the priority list is asked), 'c' = a tick of a
     // running channel (keep channelling or clip). ctl.observe(info) sees each one; ctl.at / ctl.key replaces decision
@@ -1247,11 +1297,12 @@ window.WL = window.WL || {};
     }
     function deal(key, amount, crit, isTick, target) {
       var r = row(key), ki = KI[key] || keyInfo(key);
+      if (ki.grd && DRG.ownDamage === false) return;                                // 2026-12-15: the BiS page's Trinkets tab counts the dragonling without its own hits (its stacks still count) [A147]
       r.dmg += amount; res.total += amount;
       if (isTick) { r.ticks++; if (crit) r.tickCrits++; } else { r.hits++; if (crit) r.crits++; }
       var copied = 0;
       if (HAV && !ki.pet && !ki.grd && target !== HAV_T && BU.havoc > S.t + EPS) { var h = row('baneOfHavoc'); copied = amount * HAV; h.dmg += copied; h.hits++; res.total += copied; }
-      if (S.targetHpPct < cfg.fight.executePct) res.exDmg += amount + copied;       // execute-phase damage (round 44)
+      if (S.targetHpPct < EXEC_PCT) res.exDmg += amount + copied;                    // execute-phase damage (round 44)
       if (TRD.length && !ki.pet && !ki.item && !ki.grd) trOnDamage();   // round 209
       if (ki.grd) return;                                                           // round 332: the dragonling's own threat, not yours [A147]
       if (!ki.pet) {                                                                // threat and leeched health (round 119)
@@ -1315,7 +1366,7 @@ window.WL = window.WL || {};
     // Protection: Intensity (Destruction spells), Fel Concentration (Drain Life, Drain Soul, Wrack) and Concentration
     // Aura (all spells) add up, at most 100%; one roll per hit.
     var HIT = cfg.fight.hitEvery > 0 ? cfg.fight.hitEvery : 0;
-    var AURA_PUSH = Object.keys(cfg.buffs || {}).reduce(function (a, k) { var b = cfg.buffs[k]; return a + (b.on && b.pushbackResistPct ? b.pushbackResistPct : 0); }, 0);
+    var AURA_PUSH = P0.auraPush;                                            // the buffs' pushback protection (2026-12-18: found in prep)
     var FEL_CONC = { drainLife: 1, drainSoul: 1, wrack: 1 };
     S.cast = null;                                                            // the cast-time spell being cast (pushback)
     function pushResistPct(key) {
@@ -1489,7 +1540,7 @@ window.WL = window.WL || {};
     function landExtra(key, eureka, castMult, ti, rev, nf) {         // rev, nf: as for land (rounds 243, 317)
       var s = SPELLS[key], e = table[key], rk = xkey(ti, key), r = row(rk);
       if (nf && e.nf !== undefined) { e = e.nf; s = e.spell; }
-      if (missRoll(key)) { r.misses++; L('miss', rk); return false; }
+      if (missRoll(key, ti)) { r.misses++; L('miss', rk); return false; }
       if (binResisted(key, ti)) { r.misses++; r.resisted = (r.resisted || 0) + 1; L('miss', rk, { resisted: true }); return false; }   // round 239 [A128]
       r.landed++;
       if (IFX.length) itemOnLand(ti, landCT);                              // Blade of Eternal Darkness (round 235)
@@ -1501,7 +1552,7 @@ window.WL = window.WL || {};
       }
       if (s.kind === 'hybrid' || s.kind === 'direct') {                   // Immolate's direct part / a direct spell
         var amt = (s.base + s.coef * spNow(e)) * e.directMult * liveMultX(key, ti, false) * (eureka ? eurekaMult(key, false) : 1);
-        var execute = S.targetHpPct < cfg.fight.executePct;               // extra targets follow the boss's health line [A24]
+        var execute = S.targetHpPct < EXEC_PCT;                           // extra targets follow the boss's health line [A24]
         // Round 275 (user: "yes do it and recheck decimation points"): the +3 / 6% damage applies at any boss health
         // (public evidence notes of live-realm combat logs); only the Soul Fire buff needs the execute phase. [A23]
         if (K.dec && (isSB(key) || key === 'searingPain')) {
@@ -1603,7 +1654,7 @@ window.WL = window.WL || {};
       var sp = spNow(e);
       var amt = (s.base + s.coef * sp) * e.directMult * liveMult(key, false) * (eureka ? eurekaMult(key, false) : 1);   // eureka: the cast finished inside Eureka!
       if (key === 'incinerate' && S.dotLeft('immolate') > 0) amt *= 1 + s.immolateBonusPct / 100;
-      var execute = S.targetHpPct < cfg.fight.executePct;
+      var execute = S.targetHpPct < EXEC_PCT;
       if (K.dec && (isSB(key) || key === 'searingPain')) {                         // [A23]
         amt *= addOp0(key, K.decDmg);   // "Modifies Damage/Healing Done": adds to the spell's op0 (round 43)
         // Round 275 (user: "yes do it and recheck decimation points"): the damage at any boss health (public evidence
@@ -1780,7 +1831,7 @@ window.WL = window.WL || {};
 
     function lifeTap(moving) {
       if (!canTap()) { res.health.blocked += 0.1; res.idle += 0.1; scheduleDecide(S.t + 0.1); return; }   // not enough health: wait for a heal (round 119)
-      loseHealth(TAP_HP, 'tap');
+      loseHealth(tapHp(), 'tap');
       var gain = (SPELLS.lifeTap.manaBase + stats.spi + (TRX ? trSpi() : 0)) * K.tap; // [A12]; + trinket Spirit (round 166)
       var before = S.mana;
       S.mana = Math.min(stats.maxMana, S.mana + gain);
@@ -1899,9 +1950,9 @@ window.WL = window.WL || {};
     function petSpellHit(sp) {
       var key = petKey(sp.key), r = row(key);
       r.casts++;
-      var hx = R.pet() * 100; if (!CHH[key] && hx >= stats.hitPct) { r.misses++; L('miss', key); return; }   // cheat mode (round 166)
+      var hx = R.pet() * 100; if (!(CHH_ON && CHH[key]) && hx >= stats.hitPct) { r.misses++; L('miss', key); return; }   // cheat mode (round 166)
       var ppr = petRes(sp.school, sp.key);                               // round 239 [A128]: the boss's resistance, none of your Pierce
-      if (ppr.landP < 1 && !CHH[key] && R.pet() >= ppr.landP) { r.misses++; r.resisted = (r.resisted || 0) + 1; L('miss', key, { resisted: true }); return; }   // Firebolt is binary
+      if (ppr.landP < 1 && !(CHH_ON && CHH[key]) && R.pet() >= ppr.landP) { r.misses++; r.resisted = (r.resisted || 0) + 1; L('miss', key, { resisted: true }); return; }   // Firebolt is binary
       r.landed++;
       jowProc(true);                                                     // pet attack on the judged boss → pet mana [A64]
       // Improved Imp = "Modifies Damage/Healing Done" on Firebolt (whole hit); Improved Sayaad = "Modifies Spell
@@ -1912,7 +1963,7 @@ window.WL = window.WL || {};
       if (sp.key === 'firebolt') amt *= K.imp;
       if (DRG && sp.school === 'fire') amt += fbAdd(sp.coef);               // round 332: Flame Buffet's stacks at the spell's coefficient [A147]
       var pm = petResRoll(ppr); amt *= pm;                               // Lash of Pain: partial resists (round 239)
-      var cx = R.pet() * 100, crit = !!CHC[key] || cx < petCritPct(false);   // the demon's spell crit (round 244, petCrit; rounds 31–243 your crit) [A26][A95]; cheat mode (round 166)
+      var cx = R.pet() * 100, crit = !!(CHC_ON && CHC[key]) || cx < petCritPct(false);   // the demon's spell crit (round 244, petCrit; rounds 31–243 your crit) [A26][A95]; cheat mode (round 166)
       if (crit) amt *= cb.critMultiplier;
       deal(key, amt, crit, false);
       if (logOn) L('pet', key, Object.assign({ dmg: Math.round(amt), crit: crit }, pm < 1 ? { resistPct: Math.round((1 - pm) * 100) } : {}, DRG ? fbLog(sp.school) : null));
@@ -1949,7 +2000,10 @@ window.WL = window.WL || {};
       }
       P.mana -= sp.cost;
       if (sp.cd) P.lashReady = S.t + sp.cd;
-      if (sp.cast) { H.push(evGen(S.t + sp.cast + (sp.projectile ? TRAVEL : 0), 1, 'petLand', P.gen)); H.push(evGen(S.t + sp.cast, 2, 'petAct', P.gen)); }
+      if (sp.cast) {                                       // round 359: ÷ your Berserking / world buff speed [A152]
+        var pct = sp.cast / petSpeed();
+        H.push(evGen(S.t + pct + (sp.projectile ? TRAVEL : 0), 1, 'petLand', P.gen)); H.push(evGen(S.t + pct, 2, 'petAct', P.gen));
+      }
       else { petSpellHit(sp); H.push(evGen(P.lashReady || S.t + 1.5, 2, 'petAct', P.gen)); }
     }
     // Windfury Totem (extra attacks) and Flametongue Totem (a Fire hit per swing) were here in rounds 124–148; since the
@@ -1957,7 +2011,7 @@ window.WL = window.WL || {};
     function petSwing() {
       if (S.t >= dur - EPS) return;
       petMeleeAttack('pet:melee', R.pet() * 100);
-      H.push(evGen(S.t + P.c.melee.swing, 0, 'petSwing', P.gen));
+      H.push(evGen(S.t + P.c.melee.swing / petSpeed(), 0, 'petSwing', P.gen));   // round 359: ÷ your Berserking / world buff speed [A152]
     }
     function petMeleeAttack(rk, roll) {                  // one swing; true if it landed
       var m = P.c.melee, r = row(rk), tb = cb.petMelee;
@@ -1969,15 +2023,15 @@ window.WL = window.WL || {};
       var hitBonus = WL.petMeleeHit(stats, cb);
       var miss = Math.max(0, tb.missPct - hitBonus), dodge = tb.dodgePct;
       var critCh = Math.max(0, (m.critPct || 0) + (m.inheritSpellCrit ? petCritPct(true) : 0) - tb.critSuppressionPct);   // round 244: the demon's crit (petCrit) [A95]
-      if (CHH[rk]) { miss = 0; dodge = 0; }                                   // cheat mode (round 166): every swing lands (glancing blows stay)
-      if (CHC[rk]) critCh = 100;                                            // … and every one that is not a glancing blow crits
+      if (CHH_ON && CHH[rk]) { miss = 0; dodge = 0; }                                   // cheat mode (round 166): every swing lands (glancing blows stay)
+      if (CHC_ON && CHC[rk]) critCh = 100;                                            // … and every one that is not a glancing blow crits
       if (roll >= miss + dodge) {
         r.landed++;
         jowProc(true);                                                   // [A64]
         var dps = m.baseDps + m.apPerSp * petOwnerSp() / m.apPerDps;                                    // [A46] own AP rule; your school total (round 244)
         var amt = dps * m.swing * (1 - armorRed) * petMult('physical') * (m.dmgPct != null ? m.dmgPct / 100 : 1);   // [A54] boss armor − debuffs; the Voidwalker's melee halved (round 244) [A46]
         var glance = roll < miss + dodge + tb.glancePct;
-        var crit = !glance && (CHC[rk] || roll < miss + dodge + tb.glancePct + critCh);
+        var crit = !glance && ((CHC_ON && CHC[rk]) || roll < miss + dodge + tb.glancePct + critCh);
         if (glance) { amt *= tb.glanceDmgPct / 100; r.glances++; }
         if (crit) amt *= 2;
         deal(rk, amt, crit, false);
@@ -2046,7 +2100,8 @@ window.WL = window.WL || {};
     function rebuild(b) {
       build = b; S.build = b;
       stats = WL.computeStats(b, raceKey, cfg); table = WL.buildSpellTable(b, stats, cfg);
-      HF0 = 1 + stats.hastePct / 100; HF1 = HF0 * K.bk; S.prio = WL.prioOf(b);
+      HF0 = (1 + stats.hastePct / 100) * (stats.speedMult || 1); HF1 = HF0 * K.bk; S.prio = WL.prioOf(b);   // round 359: × speedMult [A153]
+      PF0 = stats.speedMult || 1; PF1 = PF0 * K.bk;                                                       // round 359 [A152]
       S.maxMana = stats.maxMana; S.mana = Math.min(S.mana, stats.maxMana);
     }
     function doSwap(to) {
@@ -2272,9 +2327,9 @@ window.WL = window.WL || {};
     function expVuln(school, ti, periodic, sk) {                  // round 239: with the spell's resist rule (a binary spell's land chance)
       return resProf(school, ti, periodic, sk).exp;
     }
-    function expCrit(critPct, critMult) { return 1 + Math.max(0, Math.min(100, critPct)) / 100 * (critMult - 1); }
+    function expCrit(critPct, critMult) { return 1 + Math.max(0, Math.min(100, critPct + (LC ? lowCrit() : 0))) / 100 * (critMult - 1); }
     function lmult(key, ti, periodic) { return ti > 1 ? liveMultX(key, ti, periodic) : liveMult(key, periodic); }
-    function hitChance() { return Math.min(100, stats.hitPct) / 100; }
+    function hitChance(k, ti) { var h = Math.min(100, stats.hitPct); return (k ? binHit(k, ti, h) : h) / 100; }   // k, ti: round 358, a binary spell's Spell Pierce hit [A151]
     // Time a cast takes away from other casts: cast time or GCD, a channel its full duration.
     function occupies(key) { return SPELLS[key].kind === 'channel' ? SPELLS[key].duration : Math.max(S.castTime(key), S.gcd()); }
     // Expected damage of one cast of a direct spell or a full channel right now.
@@ -2286,7 +2341,7 @@ window.WL = window.WL || {};
       if (s.aoe) {                                                          // area channel: the same ticks on every target (round 100)
         var sum = 0;
         for (var tj = 1; tj <= NT; tj++) sum += e.ticks * (s.tickBase + s.tickCoef * spNow(e)) * e.periodicMult * lmult(key, tj, true) * expVuln(s.school, tj, false, key);
-        return hitChance() * sum * expCrit(e.critPct, e.critMult);
+        return hitChance(key, 0) * sum * expCrit(e.critPct, e.critMult);
       }
       if (s.kind === 'channel') {
         amt = 0;
@@ -2296,7 +2351,7 @@ window.WL = window.WL || {};
         if (key === 'incinerate' && !noImmolate && S.dotLeft('immolate') > 0) amt *= 1 + s.immolateBonusPct / 100;
         if (K.dec && (isSB(key) || key === 'searingPain')) amt *= addOp0(key, K.decDmg);   // at any health (round 275)
       }
-      return hitChance() * amt * expVuln(s.school, ti, s.kind === 'channel', key) * expCrit(e.critPct, e.critMult);
+      return hitChance(key, ti) * amt * expVuln(s.school, ti, s.kind === 'channel', key) * expCrit(e.critPct, e.critMult);
     }
     // What the rotation would cast instead of the DoT: the first action below it that picks a damaging direct spell or
     // channel right now (Soul Fire under Decimation, Conflagrate, a Shadow Trance bolt, the filler, …). Actions that
@@ -2346,7 +2401,7 @@ window.WL = window.WL || {};
       } else for (var i0 = 1; i0 <= e.ticks; i0++) times.push(tL + i0 * s.tickEvery);
       // Conflagrate (Destruction): a new Immolate lets the next Conflagrate happen, which then consumes it (unless
       // Shadow and Flame keeps it) — so ticks after that moment count only with the keep chance.
-      var hit = hitChance(), tConf = Infinity, keep = 1;
+      var hit = hitChance(key, ti), tConf = Infinity, keep = 1;          // the DoT's land chance (round 358: + a binary DoT's Spell Pierce hit) [A151]
       var cfx = ROT.indexOf('conflagrateExpire') >= 0 && ROT.indexOf('conflagrate') < 0;   // only near Immolate's end (round 97)
       if (key === 'immolate' && ti <= 1 && (ROT.indexOf('conflagrate') >= 0 || ROT.indexOf('conflagrateSnF') >= 0 || cfx) && S.has('conflagrate')) {
         tConf = Math.max(cfx ? tL + s.duration - WL.CONFLAG_EXPIRE_S : tL, S.cds.conflagrate || 0);
@@ -2552,19 +2607,17 @@ window.WL = window.WL || {};
       ev = H.pop();
       if (ev.t > dur + EPS) break;
       updateTime(ev.t);
+      // 2026-12-18 (speed): the kinds that come most often are tested first (decisions, DoT ticks, cast ends, channel ticks, Wrack's
+      // extra ticks, the demon's); an event is of one kind only, so the order of the tests changes nothing.
       if (ev.type === 'decide') {
         if (ev.inst !== decideToken) continue;
         decide();
-      } else if (ev.type === 'trShot') {                               // round 209: one shot of a summoned helper (Cannonball Runner)
-        trHit(TRK[ev.i], TRK[ev.i].u);
-      } else if (ev.type === 'trSwing') {                              // round 265: one swing of a summoned fighter (Book of the Dead) [A132]
-        trSwing(TRK[ev.i], TRK[ev.i].u);
-      } else if (ev.type === 'drgSwing') {                             // round 332: the Arcanite Dragonling [A147]
-        drgSwing(ev.gen);
-      } else if (ev.type === 'drgCast') {
-        drgCast();
-      } else if (ev.type === 'drgLand') {
-        drgLand();
+      } else if (ev.type === 'dotTick') {
+        var d = S.dots[ev.key];
+        if (!d || d.inst !== ev.inst) continue;               // refreshed or consumed [A14]
+        if (ev.x !== null) { if (ev.gen === d.gen) fastTick(ev.key, d, ev.x.frac); continue; }   // re-timed by Wrack: a later copy
+        periodicTick(ev.key, d.snap, ev.i, false);
+        if (ev.i === d.ticks - 1) dotDel(ev.key);
       } else if (ev.type === 'castEnd') {
         cx = ev.x;
         if (cx.dead) continue;                                // pushed back: a later copy of this event lands it (round 78)
@@ -2573,87 +2626,6 @@ window.WL = window.WL || {};
         // Round 243 [A106]: Revelation is taken when the cast completes — now, unless it flew (then at revCast / the instant's cast).
         var rvl = cx.rev != null ? cx.rev : REV && !(SPELLS[ev.key].projectile && TRAVEL > EPS) ? revTake(ev.key) : false;
         if (!land(ev.key, eurekaAt(ev.key, fin), cx.castMult, cx.target, rvl, cx.nf) && cx.tl && TL) TL.turn = true;   // missed timeline cast → priority turn
-      } else if (ev.type === 'revCast') {                     // a projectile's cast completes (round 243): it may take Revelation [A106]
-        var rcs = ev.x;
-        if (S.cast !== rcs) continue;
-        if (rcs.end > S.t + EPS) { H.push(new Ev(rcs.end, 0, 'revCast', null, 0, 0, 0, rcs)); continue; }   // pushed back: check at the new end
-        rcs.ev.x.rev = revTake(rcs.key);
-      } else if (ev.type === 'mana') {
-        var before = S.mana; S.mana = Math.min(stats.maxMana, S.mana + ev.x); res.manaFromBuffs = (res.manaFromBuffs || 0) + (S.mana - before);
-        L('mana', ev.key, { gain: Math.round(S.mana - before) });
-      } else if (ev.type === 'petAct') {
-        if (P && ev.gen === P.gen) petAct();                  // events of a pet that was swapped out are ignored
-      } else if (ev.type === 'petLand') {
-        if (P && ev.gen === P.gen) petSpellHit(P.c.spell);
-      } else if (ev.type === 'petSwing') {
-        if (P && ev.gen === P.gen) petSwing();
-      } else if (ev.type === 'summonEnd') {
-        finishSummon(ev.key);
-      } else if (ev.type === 'petHurt') {                       // round 330e: the damage your demon takes (fight.petDmgTaken) [A142]
-        if (P) petHurt(PDT * (P.key === 'voidwalker' ? 1 - tv('masterDemonologist', 'schoolPct') / 100 : 1), 'taken');
-        H.push(ev0(S.t + 1, 0, 'petHurt'));
-      } else if (ev.type === 'funnelTick') {                    // round 330e: Health Funnel [A142]
-        funnelTick(ev);
-      } else if (ev.type === 'petUtil') {                       // round 330e: the demon's utility autocasts [A142]
-        if (P && ev.gen === P.gen && ev.inst === P.utok) petUtil();
-      } else if (ev.type === 'petMagic') {                      // round 330e: a magic effect for Devour Magic [A142]
-        devourDue = Math.min(3, devourDue + 1); if (P && P.key === 'felhunter') petUtilAt(S.t);
-        H.push(ev0(S.t + DEVOUR, 0, 'petMagic'));
-      } else if (ev.type === 'dotTick') {
-        var d = S.dots[ev.key];
-        if (!d || d.inst !== ev.inst) continue;               // refreshed or consumed [A14]
-        if (ev.x !== null) { if (ev.gen === d.gen) fastTick(ev.key, d, ev.x.frac); continue; }   // re-timed by Wrack: a later copy
-        periodicTick(ev.key, d.snap, ev.i, false);
-        if (ev.i === d.ticks - 1) dotDel(ev.key);
-      } else if (ev.type === 'wrackX') {                       // an extra DoT tick under Wrack (round 202)
-        var xd2 = S.dots[ev.key];
-        if (!xd2 || xd2.inst !== ev.inst || ev.gen !== xd2.xg || !S.wrackOn) continue;
-        var xs = SPELLS[ev.key], xri = xs.ramp ? Math.min(xs.ramp.length - 1, Math.max(0, Math.ceil((S.t - xd2.applied) / xs.tickEvery - 1e-6) - 1)) : 0;
-        var xl = log.length;
-        periodicTick(ev.key, xd2.snap, xri, false);           // Bane of Agony: the ramp of the 2-second slot it falls in
-        if (logOn) for (; xl < log.length; xl++) if (log[xl].type === 'tick' && log[xl].spell === ev.key) { log[xl].extra = true; break; }   // its own line (procs may follow)
-        xd2.xp = 0; xd2.xat = S.t; xd2.xLast = S.t; xSched(ev.key, xd2, true);
-      } else if (ev.type === 'dotTickX') {                     // DoT tick on an extra target (multi-DoT)
-        var dx = S.xdots[ev.gen][ev.key];
-        if (!dx || dx.inst !== ev.inst) continue;
-        periodicTickX(ev.gen, ev.key, dx.snap, ev.i);
-        if (ev.i === dx.ticks - 1) xdotDel(ev.gen, ev.key);
-      } else if (ev.type === 'soulHarvest') {                       // round 330: the add dies under your Drain Soul [A140]
-        BU.soulHarvest = S.t + SH.dur; bset(B_SH); res.harvests++; L('buff', 'soulHarvest');
-      } else if (ev.type === 'heal') {                              // the healing setting (round 119)
-        var hb = S.health; gainHealth(HEAL.amt, 'healed'); L('heal', 'heal', { gain: Math.round(S.health - hb) });
-      } else if (ev.type === 'sacTick') {                           // Voidwalker / Felhunter sacrifice (round 119)
-        if (!stats.sacrificeActive) continue;
-        if (build.sacrifice === 'voidwalker') { var vb = S.mana; S.mana = Math.min(stats.maxMana, S.mana + stats.maxMana * SAC.voidwalker.manaPct / 100); res.manaFromSac += S.mana - vb; }
-        else if (build.sacrifice === 'felhunter') gainHealth(stats.maxHealth * SAC.felhunter.healthPct / 100, 'sac');
-      } else if (ev.type === 'dmgTaken') {                          // damage taken (round 78)
-        takeHit();
-        H.push(ev0(S.t + HIT, 1, 'dmgTaken'));
-      } else if (ev.type === 'tankHit') {                           // round 330: the boss hits the tank (Fire Shield) [A139]
-        tankHit();
-        H.push(ev0(S.t + FS_EVERY, 1, 'tankHit'));
-      } else if (ev.type === 'chanEnd') {                      // a channel shortened by pushback ends (round 78)
-        var ch = S.channel;
-        if (!ch || ch.inst !== ev.inst || ch.end > S.t + EPS) continue;
-        noteChanEnd(S.t); res.chanPushEnds++; S.channel = null;
-      } else if (ev.type === 'chanRecast') {                   // round 288: cast the channel again on itself (RECAST, RCD after its tick)
-        var rc = S.channel;
-        if (!rc || rc.inst !== ev.inst || rc.end <= S.t + EPS) continue;   // ended or cut in the meantime
-        res.chanRecasts++;
-        if (WRACK_CARRY && rc.key === 'wrack') {                           // option 'carry': the new Wrack takes over the ticks left
-          S.wrackCarry = { t: S.t, left: rc.end - S.t };
-          S.channel = null; S.busyUntil = S.t; L('recast', rc.key, { left: +(rc.end - S.t).toFixed(3) });
-        } else {
-          S.channel = null; res.clipped++; row(rc.key).castTime -= (rc.end - S.t);
-          S.busyUntil = S.t; L('clip', rc.key, { for: rc.key });
-        }
-        pushDecide(S.t);   // now: the reaction time is already in its time
-      } else if (ev.type === 'chanClip') {                     // round 291: a clip for a higher action, CLD (+ latency) after its tick
-        var cc = S.channel;
-        if (!cc || cc.inst !== ev.inst || cc.end <= S.t + EPS) continue;   // ended, or cut by a hit / health / timeline meanwhile
-        S.channel = null; res.clipped++; row(cc.key).castTime -= (cc.end - S.t);
-        S.busyUntil = S.t; L('clip', cc.key, { for: ev.key });
-        pushDecide(S.t);   // now: the reaction time is already in its time
       } else if (ev.type === 'chanTick') {
         var c = S.channel;
         if (!c || c.inst !== ev.inst) continue;               // clipped
@@ -2701,6 +2673,91 @@ window.WL = window.WL || {};
             scheduleDecide(S.t);
           }
         }
+      } else if (ev.type === 'wrackX') {                       // an extra DoT tick under Wrack (round 202)
+        var xd2 = S.dots[ev.key];
+        if (!xd2 || xd2.inst !== ev.inst || ev.gen !== xd2.xg || !S.wrackOn) continue;
+        var xs = SPELLS[ev.key], xri = xs.ramp ? Math.min(xs.ramp.length - 1, Math.max(0, Math.ceil((S.t - xd2.applied) / xs.tickEvery - 1e-6) - 1)) : 0;
+        var xl = log.length;
+        periodicTick(ev.key, xd2.snap, xri, false);           // Bane of Agony: the ramp of the 2-second slot it falls in
+        if (logOn) for (; xl < log.length; xl++) if (log[xl].type === 'tick' && log[xl].spell === ev.key) { log[xl].extra = true; break; }   // its own line (procs may follow)
+        xd2.xp = 0; xd2.xat = S.t; xd2.xLast = S.t; xSched(ev.key, xd2, true);
+      } else if (ev.type === 'petSwing') {
+        if (P && ev.gen === P.gen) petSwing();
+      } else if (ev.type === 'petAct') {
+        if (P && ev.gen === P.gen) petAct();                  // events of a pet that was swapped out are ignored
+      } else if (ev.type === 'petLand') {
+        if (P && ev.gen === P.gen) petSpellHit(P.c.spell);
+      } else if (ev.type === 'trShot') {                               // round 209: one shot of a summoned helper (Cannonball Runner)
+        trHit(TRK[ev.i], TRK[ev.i].u);
+      } else if (ev.type === 'trSwing') {                              // round 265: one swing of a summoned fighter (Book of the Dead) [A132]
+        trSwing(TRK[ev.i], TRK[ev.i].u);
+      } else if (ev.type === 'drgSwing') {                             // round 332: the Arcanite Dragonling [A147]
+        drgSwing(ev.gen);
+      } else if (ev.type === 'drgCast') {
+        drgCast();
+      } else if (ev.type === 'drgLand') {
+        drgLand();
+      } else if (ev.type === 'revCast') {                     // a projectile's cast completes (round 243): it may take Revelation [A106]
+        var rcs = ev.x;
+        if (S.cast !== rcs) continue;
+        if (rcs.end > S.t + EPS) { H.push(new Ev(rcs.end, 0, 'revCast', null, 0, 0, 0, rcs)); continue; }   // pushed back: check at the new end
+        rcs.ev.x.rev = revTake(rcs.key);
+      } else if (ev.type === 'mana') {
+        var before = S.mana; S.mana = Math.min(stats.maxMana, S.mana + ev.x); res.manaFromBuffs = (res.manaFromBuffs || 0) + (S.mana - before);
+        L('mana', ev.key, { gain: Math.round(S.mana - before) });
+      } else if (ev.type === 'summonEnd') {
+        finishSummon(ev.key);
+      } else if (ev.type === 'petHurt') {                       // round 330e: the damage your demon takes (fight.petDmgTaken) [A142]
+        if (P) petHurt(PDT * (P.key === 'voidwalker' ? 1 - tv('masterDemonologist', 'schoolPct') / 100 : 1), 'taken');
+        H.push(ev0(S.t + 1, 0, 'petHurt'));
+      } else if (ev.type === 'funnelTick') {                    // round 330e: Health Funnel [A142]
+        funnelTick(ev);
+      } else if (ev.type === 'petUtil') {                       // round 330e: the demon's utility autocasts [A142]
+        if (P && ev.gen === P.gen && ev.inst === P.utok) petUtil();
+      } else if (ev.type === 'petMagic') {                      // round 330e: a magic effect for Devour Magic [A142]
+        devourDue = Math.min(3, devourDue + 1); if (P && P.key === 'felhunter') petUtilAt(S.t);
+        H.push(ev0(S.t + DEVOUR, 0, 'petMagic'));
+      } else if (ev.type === 'dotTickX') {                     // DoT tick on an extra target (multi-DoT)
+        var dx = S.xdots[ev.gen][ev.key];
+        if (!dx || dx.inst !== ev.inst) continue;
+        periodicTickX(ev.gen, ev.key, dx.snap, ev.i);
+        if (ev.i === dx.ticks - 1) xdotDel(ev.gen, ev.key);
+      } else if (ev.type === 'soulHarvest') {                       // round 330: the add dies under your Drain Soul [A140]
+        BU.soulHarvest = S.t + SH.dur; bset(B_SH); res.harvests++; L('buff', 'soulHarvest');
+      } else if (ev.type === 'heal') {                              // the healing setting (round 119)
+        var hb = S.health; gainHealth(HEAL.amt, 'healed'); L('heal', 'heal', { gain: Math.round(S.health - hb) });
+      } else if (ev.type === 'sacTick') {                           // Voidwalker / Felhunter sacrifice (round 119)
+        if (!stats.sacrificeActive) continue;
+        if (build.sacrifice === 'voidwalker') { var vb = S.mana; S.mana = Math.min(stats.maxMana, S.mana + stats.maxMana * SAC.voidwalker.manaPct / 100); res.manaFromSac += S.mana - vb; }
+        else if (build.sacrifice === 'felhunter') gainHealth(stats.maxHealth * SAC.felhunter.healthPct / 100, 'sac');
+      } else if (ev.type === 'dmgTaken') {                          // damage taken (round 78)
+        takeHit();
+        H.push(ev0(S.t + HIT, 1, 'dmgTaken'));
+      } else if (ev.type === 'tankHit') {                           // round 330: the boss hits the tank (Fire Shield) [A139]
+        tankHit();
+        H.push(ev0(S.t + FS_EVERY, 1, 'tankHit'));
+      } else if (ev.type === 'chanEnd') {                      // a channel shortened by pushback ends (round 78)
+        var ch = S.channel;
+        if (!ch || ch.inst !== ev.inst || ch.end > S.t + EPS) continue;
+        noteChanEnd(S.t); res.chanPushEnds++; S.channel = null;
+      } else if (ev.type === 'chanRecast') {                   // round 288: cast the channel again on itself (RECAST, RCD after its tick)
+        var rc = S.channel;
+        if (!rc || rc.inst !== ev.inst || rc.end <= S.t + EPS) continue;   // ended or cut in the meantime
+        res.chanRecasts++;
+        if (WRACK_CARRY && rc.key === 'wrack') {                           // option 'carry': the new Wrack takes over the ticks left
+          S.wrackCarry = { t: S.t, left: rc.end - S.t };
+          S.channel = null; S.busyUntil = S.t; L('recast', rc.key, { left: +(rc.end - S.t).toFixed(3) });
+        } else {
+          S.channel = null; res.clipped++; row(rc.key).castTime -= (rc.end - S.t);
+          S.busyUntil = S.t; L('clip', rc.key, { for: rc.key });
+        }
+        pushDecide(S.t);   // now: the reaction time is already in its time
+      } else if (ev.type === 'chanClip') {                     // round 291: a clip for a higher action, CLD (+ latency) after its tick
+        var cc = S.channel;
+        if (!cc || cc.inst !== ev.inst || cc.end <= S.t + EPS) continue;   // ended, or cut by a hit / health / timeline meanwhile
+        S.channel = null; res.clipped++; row(cc.key).castTime -= (cc.end - S.t);
+        S.busyUntil = S.t; L('clip', cc.key, { for: ev.key });
+        pushDecide(S.t);   // now: the reaction time is already in its time
       }
     }
 
@@ -2782,10 +2839,11 @@ window.WL = window.WL || {};
       var rh = r.health; hp.tap += rh.tap; hp.self += rh.self; hp.healed += rh.healed; hp.leech += rh.leech; hp.sac += rh.sac; hp.blocked += rh.blocked; hp.regen += rh.regen || 0; hp.funnel += rh.funnel || 0;
       petAggAdd(pha, r);                                                       // round 330e: demon health [A142]
       exDmg += r.exDmg; exTime += r.exTime; preDmg += r.preDmg; preTime += r.preTime;
-      Object.keys(r.dotSkips || {}).forEach(function (k) {
-        var x = r.dotSkips[k], a = skipAgg[k] || (skipAgg[k] = { key: x.key, target: x.target, fights: 0, left: 0, value: 0, cost: 0, alt: {} });
-        a.fights++; a.left += x.left; a.value += x.value; a.cost += x.cost; a.alt[x.filler] = (a.alt[x.filler] || 0) + 1;
-      });
+      var rds = r.dotSkips || {};                                              // 2026-12-18 (speed): for … in (the keys in the order of Object.keys)
+      for (var dk in rds) {
+        var sx = rds[dk], sa = skipAgg[dk] || (skipAgg[dk] = { key: sx.key, target: sx.target, fights: 0, left: 0, value: 0, cost: 0, alt: {} });
+        sa.fights++; sa.left += sx.left; sa.value += sx.value; sa.cost += sx.cost; sa.alt[sx.filler] = (sa.alt[sx.filler] || 0) + 1;
+      }
       if (r.petOomTime > 1e-9) { petOomFights++; petOomSec += r.petOomTime; }
       if (r.cc) { ccAgg = ccAgg || { dazes: 0, stuns: 0, stunImmune: 0 }; for (var ck in r.cc) ccAgg[ck] += r.cc[ck]; }
       for (var sk in r.bySpell) {
@@ -2848,7 +2906,9 @@ window.WL = window.WL || {};
     var p = r.petHealth; if (!p) return;
     if (!a.n) a.max = p.max;
     a.n++; a.min = Math.min(a.min, p.min); a.tps += p.threat / r.duration;
-    ['end', 'taken', 'link', 'energies', 'funnel', 'devour', 'deaths', 'sacrifices', 'resummons', 'deadTime', 'absorbed', 'pushShielded'].forEach(function (k) { a[k] += p[k] || 0; });
+    // 2026-12-18 (speed): written out (was a forEach over the names; the same sums)
+    a.end += p.end || 0; a.taken += p.taken || 0; a.link += p.link || 0; a.energies += p.energies || 0; a.funnel += p.funnel || 0; a.devour += p.devour || 0;
+    a.deaths += p.deaths || 0; a.sacrifices += p.sacrifices || 0; a.resummons += p.resummons || 0; a.deadTime += p.deadTime || 0; a.absorbed += p.absorbed || 0; a.pushShielded += p.pushShielded || 0;
     if (p.firstDeath !== null) { a.deathFights++; a.firstDeath += p.firstDeath; }
   }
   function petAggDone(a, n) {
@@ -2859,7 +2919,17 @@ window.WL = window.WL || {};
   // Pet melee hit (round 158, user): 8/17 of your spell hit above the base, from the hit stat itself (not capped). [A99]
   WL.petMeleeHit = function (stats, cb) { var t = cb.petMelee; return Math.max(0, stats.hitPctUncapped - cb.baseHitPct) * (t.hitFromSpell != null ? t.hitFromSpell : 1); };
   WL.STAT_WEIGHT_KEYS = ['sp', 'hitPct', 'critPct', 'hastePct', 'int', 'pierce'];
-  WL.WEIGHT_STATS = ['sp', 'hitPct', 'critPct', 'hastePct', 'int', 'pierce', 'spellPen', 'spi', 'mp5'];   // round 157: the ones a weight can be computed for
+  WL.WEIGHT_STATS = ['sp', 'hitPct', 'critPct', 'hastePct', 'int', 'pierce', 'spellPen', 'spi', 'sta', 'mp5'];   // round 157: the ones a weight can be computed for (round 374: Stamina)
+  // Round 374 (a player: "Xn's sim gives stamina 0 weight on DPS. For undead due to touch of the grave this is not the case"; the
+  // user: "yes add the stamina weight"): a race whose fights deal damage by its maximum health (Undead: Touch of the Grave, 4% of
+  // it) gets the Stamina weight always, whatever is ticked; others only when Stamina is ticked (their default fights: exactly 0).
+  WL.raceHealthDps = function (raceKey) {
+    var r = WL.RACES && WL.RACES[raceKey];
+    return !!(r && (r.racials || []).some(function (x) { return x.maxHealthPct > 0; }));
+  };
+  WL.weightKeysFor = function (keys, raceKey) {
+    return keys.indexOf('sta') < 0 && WL.raceHealthDps(raceKey) ? keys.concat(['sta']) : keys;
+  };
   // One stat-weight run: the baseline DPS (k = null) or the DPS with +weightDeltas[k] of stat k (round 76: split out so
   // the Web Workers can run the 7 runs of a build in parallel; WL.statWeights combines them exactly as before).
   WL.statWeightRun = function (build, raceKey, cfg, n, k) {
@@ -2877,4 +2947,4 @@ window.WL = window.WL || {};
     WL.STAT_WEIGHT_KEYS.forEach(function (k) { by[k] = WL.statWeightRun(build, raceKey, cfg, n, k); });
     return WL.combineWeights(cfg, base, by);
   };
-})(window.WL, Math, Infinity);
+})(window.WL, Math, Infinity, Object, Array, isFinite, Float64Array, Int32Array);

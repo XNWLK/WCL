@@ -19,14 +19,16 @@
 //   oil (weapon oil; stacks with the Spellstone/Firestone), buildOil (the build's own stone) / stone (round 271: that
 //   WL.OILS stone for every build) / stoneIds (round 271: the items whose tooltips the auto stone shows), spPotion {sp, duration} (popped with the other cooldowns:
 //   options.activesPolicy, then on cooldown),
-//   manaRestore {amount | pct} (used when the missing mana ≥ the amount), cd (s), cdGroup ('potion' | 'rune').
+//   manaRestore {amount | pct} (used when the missing mana ≥ the amount), cd (s), cdGroup ('potion' | 'rune'),
+//   speedPct (round 359: cast speed as a factor of its own, × (1 + speedPct / 100), for you and your demon; not in hastePct),
+//   maxHealth (round 359: flat health).
 // Not included: Elixir of Greater Firepower (only its recipe exists in Forever; item 21546 is now Elixir of Holy Power),
-//   healing/melee/protection consumables, world buffs (not consumables),
+//   healing/melee/protection consumables, world buffs (not consumables; round 359: Warchief's Blessing / Might of Stormwind is in, at the end),
 //   Superior Mana Potion (user round 12: not needed), smaller versions of a consumable (user, round 87: only the biggest of
 //   each — removed Arcane Elixir, Minor Arcane Elixir, Mageblood Elixir, Sagefish Delight, Wizard Oil; round 237: Nightfin Soup, Runn Tum Tuber Surprise; the smaller
 //   Spellblasting potions were never added), Flask of Distilled Wisdom, Elixir of Greater Intellect, Elixir of Cunning,
 //   Elixir of Greater Spirit and Brilliant Mana Oil (user, round 90: not wanted), Elixir of the Whale (the same as Elixir of
-//   Sages), Wicked Smoothie (+20 Spirit food; user, round 237: not picked), world buffs (user, round 237: no), Elixir of the Sages (+18 Int / Spi; user,
+//   Sages), Wicked Smoothie (+20 Spirit food; user, round 237: not picked), world buffs (user, round 237: no; round 359: the one at the end), Elixir of the Sages (+18 Int / Spi; user,
 //   round 91 — Elixir of Sages, +25 Spirit +2% crit, stays), Dark Iron Bomb (Forever tooltip says 9661 Fire vs Classic 344–456:
 //   a data error, removed by the user in round 16).
 // Icons: Forever item XML `icon`, except 4 elixirs whose Forever DB icon differs from the in-game one (user, round 12):
@@ -35,14 +37,16 @@ window.WL = window.WL || {};
 
 WL.CONSUMABLES = {
   // ---------------- Flasks (one at a time) ----------------
+  // 2026-12-15 (Xn: "the hyjal flasks have the wrong stats. the tooltip is right"): the three Natural flasks are +30 Stamina and +2%
+  // (hit / crit / haste), as their tooltips (data/con-tips.js) say; they were 60 Stamina and 5% / 4% / 5%.
   flaskSupremePower:   { on: false, id: 13512, icon: 'inv_potion_41', cat: 'Flask', group: 'flask', name: 'Flask of Supreme Power', desc: '+150 spell damage', sp: 150,
                          text: 'Increases damage done by magical spells and effects by up to 150 for 2 hrs.' },
-  flaskNaturalAccuracy:{ on: false, id: 274273, icon: 'inv_potionc_5', cat: 'Flask', group: 'flask', name: 'Flask of Natural Accuracy', desc: '+60 Sta, +5% hit (Hyjal / Barrow Deeps only)', sta: 60, hitPct: 5,
-                         text: 'Increases your Stamina by 60. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 5% Hit Chance. Lasts for 2 hrs.' },
-  flaskNaturalAggression:{ on: false, id: 274274, icon: 'inv_potionc_1', cat: 'Flask', group: 'flask', name: 'Flask of Natural Aggression', desc: '+60 Sta, +4% crit (Hyjal / Barrow Deeps only)', sta: 60, critPct: 4,
-                         text: 'Increases your Stamina by 60. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 4% Critical Strike Chance. Lasts for 2 hrs.' },
-  flaskNaturalSwiftness:{ on: false, id: 274276, icon: 'inv_potionc_4', cat: 'Flask', group: 'flask', name: 'Flask of Natural Swiftness', desc: '+60 Sta, +5% haste (Hyjal / Barrow Deeps only)', sta: 60, hastePct: 5,
-                         text: 'Increases your Stamina by 60. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 5% Haste. Lasts for 2 hrs.' },
+  flaskNaturalAccuracy:{ on: false, id: 274273, icon: 'inv_potionc_5', cat: 'Flask', group: 'flask', name: 'Flask of Natural Accuracy', desc: '+30 Sta, +2% hit (Hyjal / Barrow Deeps only)', sta: 30, hitPct: 2,
+                         text: 'Increases your Stamina by 30. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 2% Hit Chance. Lasts for 2 hrs.' },
+  flaskNaturalAggression:{ on: false, id: 274274, icon: 'inv_potionc_1', cat: 'Flask', group: 'flask', name: 'Flask of Natural Aggression', desc: '+30 Sta, +2% crit (Hyjal / Barrow Deeps only)', sta: 30, critPct: 2,
+                         text: 'Increases your Stamina by 30. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 2% Critical Strike Chance. Lasts for 2 hrs.' },
+  flaskNaturalSwiftness:{ on: false, id: 274276, icon: 'inv_potionc_4', cat: 'Flask', group: 'flask', name: 'Flask of Natural Swiftness', desc: '+30 Sta, +2% haste (Hyjal / Barrow Deeps only)', sta: 30, hastePct: 2,
+                         text: 'Increases your Stamina by 30. While in Mount Hyjal, Hyjal Summit, and the Barrow Deeps, you also gain 2% Haste. Lasts for 2 hrs.' },
 
   // ---------------- Elixirs ----------------
   greaterArcaneElixir: { on: false, id: 13454, icon: 'inv_potion_25', cat: 'Elixir', group: 'spElixir', name: 'Greater Arcane Elixir', desc: '+35 spell damage', sp: 35,
@@ -170,7 +174,7 @@ WL.CONSUMABLES = {
   // fight, at the first decision, 1 s item global cooldown (as Dense Dynamite). Public log studies (Forever, 2026-11-18 …
   // 12-06; two summons of a level-60 Warlock and 173 Warcraft Logs reports of the same creature) give the guardian (engine/sim.js
   // useDragonling, `guardian` below): 60 s; a swing every 2.0 s for 115 before armor, restarted 2.0 s after each of its casts
-  // (no crit; the attack table of Book of the Dead's skeleton, the other level-60 guardian measured against a level-63 boss;
+  // (the attack table of Book of the Dead's skeleton, 5% crits since 2026-12-15 (below); the other level-60 guardian measured against a level-63 boss;
   // the first swing 3 s after the use, ASSUMED like the skeleton); Flame Buffet (2.2 s cast, 79–81 Fire) first 6–24 s after
   // the summon, then 7–20 s after each cast end: each landed one adds a stack (up to 5, 45 s from each stack, outliving the
   // dragonling) — the boss takes 80 more Fire damage a stack from every Fire hit and tick, at that spell's coefficient
@@ -180,17 +184,36 @@ WL.CONSUMABLES = {
   // coefficient (explosives, trinket hits, Fire Shield) gain nothing. Flame Breath (1.7 s cast, 305 Fire) first 2–65 s after
   // the summon, then 40–60 s after each cast end; with both due Flame Buffet goes first and Flame Breath 0.2 s after its end.
   // Its spells: a level-60 creature's 83% hit against the boss (none of your hit), the boss's resistance (level resistance,
-  // its Fire resistance, after Curse of the Elements; partial resists like your demon's), Curse of the Elements' +10%, no crit,
+  // its Fire resistance, after Curse of the Elements; partial resists like your demon's), Curse of the Elements' +10%, 5% crits for 1.5 × (2026-12-15, was no crit),
   // no spell power. Not your demon: no demon talents, no Command, no Demonic Brand charges; its damage is not copied by Bane
   // of Havoc and is no threat of yours. Flame Breath hits the boss only (its cone may catch adds: not modelled).
-  arcaniteDragonling:  { on: false, id: 16022, icon: 'inv_misc_head_dragon_01', cat: 'Engineering', group: 'dragonling', requires: 'engineering', name: 'Arcanite Dragonling', desc: 'A dragonling for 60 s at the pull (1 h cooldown): 115 melee every 2 s, Flame Buffet 80 Fire (each stack: +80 × coefficient to your Fire spells, up to 5) and Flame Breath 305 Fire',
+  // 2026-12-15 (user: "do both", from two more Warcraft Logs reports of a player's dragonling, Forever 2026-12-06 / 12-11):
+  // Flame Buffet began 5.9 s after the previous cast's end twice (was 7–20 s: now 5.9–20 s); a Flame Breath crit for 1.5 × (458 of
+  // 305) and a melee crit for 2 × a hit were seen, so its swings and spells now crit 5% (ASSUMED: a guess, the rate against a boss
+  // is not measured; swings: a crit row after the glancing blows in the one-roll table; spells: a roll after the hit lands).
+  // 2026-12-15 (user: "run it in the bis list against other trinkets"): ownDamage: false (set only by the BiS page's tools, no
+  // setting on the page) leaves its own hits out of the DPS; its Flame Buffet stacks on the boss still count (as item summons there).
+  arcaniteDragonling:  { on: false, id: 16022, icon: 'inv_misc_head_dragon_01', cat: 'Engineering', group: 'dragonling', requires: 'engineering', name: 'Arcanite Dragonling', desc: 'A dragonling for 60 s at the pull (1 h cooldown): 115 melee every 2 s (5% crits), Flame Buffet 80 Fire (each stack: +80 × coefficient to your Fire spells, up to 5) and Flame Breath 305 Fire',
                          guardian: { duration: 60, cd: 3600, first: 3,
-                           swing: { dmg: 115, every: 2, missPct: 8.0, dodgePct: 5.1, glancePct: 36.2, glanceDmgPct: 65 },
-                           flameBuffet: { id: 9658, name: 'Flame Buffet', min: 79, max: 81, cast: 2.2, firstMin: 6, firstMax: 24, waitMin: 7, waitMax: 20, perStack: 80, maxStacks: 5, stackS: 45 },
+                           swing: { dmg: 115, every: 2, missPct: 8.0, dodgePct: 5.1, glancePct: 36.2, glanceDmgPct: 65, critPct: 5, critMult: 2 },
+                           spellCritPct: 5, spellCritMult: 1.5,
+                           flameBuffet: { id: 9658, name: 'Flame Buffet', min: 79, max: 81, cast: 2.2, firstMin: 6, firstMax: 24, waitMin: 5.9, waitMax: 20, perStack: 80, maxStacks: 5, stackS: 45 },
                            flameBreath: { id: 8873, name: 'Flame Breath', dmg: 305, cast: 1.7, firstMin: 2, firstMax: 65, waitMin: 40, waitMax: 60, afterBuffet: 0.2 } },
                          text: 'Activates your Arcanite Dragonling to fight for you for 1 min. (1 Hour Cooldown)' },
 
   // ---------------- Runes (own 2 min cooldown) ----------------
   demonicRune:         { on: false, id: 12662, icon: 'inv_misc_rune_04', cat: 'Rune', group: 'rune', name: 'Demonic / Dark Rune', desc: '1200 mana for 800 health, 2 min cooldown', manaRestore: { amount: 1200 }, healthCost: 800, cd: 120, cdGroup: 'rune',
                          text: 'Restores 1200 mana at the cost of 800 life. (2 Min Cooldown)' },
+
+  // ---------------- World buff ----------------
+  // Round 359 (2026-12-15, a public combat-log study, EV-0302; Xn: "yes"): Warchief's Blessing (Horde, 16609) / Might of
+  // Stormwind (Alliance, 460939), one toggle, off by default (rounds 1–358: no world buffs). Wowhead Forever tooltips (read
+  // 2026-12-15): "Increases hitpoints by 300. 15% haste to all spells and attacks. 10 mana regen every 5 seconds. No effect
+  // while in a raid instance." (their haste auras 1304594 / 1304678). The logs: the Imp's Firebolt 2.00 s → 1.74 s with it,
+  // a demon's swings 15% faster. speedPct = a speed factor of its own: × (1 + 15 / 100) on your cast times and GCD (like
+  // Berserking's, not added to hastePct) and on your demon's casts and swings (engine/stats.js speedMult, engine/sim.js);
+  // maxHealth = flat health after Stamina; mp5 as any consumable. "No effect while in a raid instance" is not modelled: the
+  // toggle says it is up, for the whole fight. The group is named as the page shows it (one slot of its own).
+  worldBuff:           { on: false, id: 16609, icon: 'spell_arcane_teleportorgrimmar', cat: 'World buff', group: 'World buff', name: "Warchief's Blessing / Might of Stormwind", desc: "15% cast speed (also your demon's casts and swings), +300 health, 10 mana every 5 s (its tooltip: no effect in a raid instance)", speedPct: 15, maxHealth: 300, mp5: 10,
+                         text: 'Increases hitpoints by 300. 15% haste to all spells and attacks. 10 mana regen every 5 seconds. No effect while in a raid instance. (Might of Stormwind, 460939: the same)' },
 };

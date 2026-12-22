@@ -609,8 +609,19 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   {
     const foreign = (s) => s !== null && s !== player.id && !petIds.has(s);
     const from = combatant ? combatant.sources : [];
+    // The same for every pull of the report that is loaded: a pull with fewer than two buffs (after a wipe) tells nothing by
+    // itself; the other pulls' gear lines tell whether this log shows other players' buffs at all. (Their stats are no help:
+    // on Forever they are the same with and without buffs.)
+    const mine = (s) => s === player.id || petIds.has(s) || (rep.actors.get(s) || {}).petOwner === player.id;
+    const lines = arr(events.combatant).filter((e) => validEvent(e) && e.type === 'combatantinfo' && sourceOf(e) === player.id && Array.isArray(e.auras))
+      .map((e) => e.auras.filter(isObj).map((a) => num(a.source) ?? (isObj(a.source) ? num(a.source.id) : null)));
+    const ownOnly = (l) => l.length >= 2 && l.every(mine);
     if (buffEvents.some((e) => foreign(sourceOf(e))) || from.some(foreign)) auras.others = true;
     else if (auras.known && from.length >= 2 && from.every((s) => s === player.id)) auras.others = false;
+    else if (auras.known && from.every((s) => s === null || mine(s)) && lines.some(ownOnly) && !lines.some((l) => l.some((s) => s !== null && !mine(s)))) {
+      auras.others = false;
+      auras.fromReport = true;           // decided from the report's other pulls
+    }
     // then which raid buffs the report shows at all (its list of abilities: cast on anybody in it)
     if (auras.others === false) {
       auras.inReport = [];
@@ -767,6 +778,8 @@ export function buildRecord(rep, fight, player, events = {}, deps = spellData) {
   return {
     game: rep.game, code: rep.code, uid: fight.uid, name: fight.name, encounterID: fight.encounterID, kill: fight.kill,
     dur, start: fight.start, size: fight.size, bossPct: fight.bossPct,
+    // the fight's own zone (a report can hold several raids); else the report's
+    zone: str(fight.zone) || (rep.zone && str(rep.zone.name)) || null,
     player: { id: player.id, name: str(player.name), server: str(player.server) },
     pets, bosses: bosses.list, warlocks, otherCoe, noCasts, debuffsRebuilt, skipped, casts: finalCasts, dmg, debuffs, buffs, mana, deaths, bossHp, petHits, gcd: round(gcd),
     combatant: combatant ? combatant.info : null, auras, bossDebuffs, used, weapon, totals, dps: totals.damage / dur, warnings,

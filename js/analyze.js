@@ -995,7 +995,7 @@ export function reviewText(A, ev, record) {
   const lines = [], T = num(record.dur), who = chat(obj(record.player).name), boss = chat(record.name) || 'Fight';
   lines.push((who ? who + ', ' : '') + boss + (record.kill === true ? ' (kill, ' : record.kill === false ? ' (wipe, ' : ' (') + clock(T) + ')');
   const adds = num(ev.simDps) > 0 && isNum(ev.bossPct) && num(ev.adds) >= 0.05;
-  lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + ')' + (adds ? ' with adds; on the boss alone ' + whole(ev.bossDps) + ' DPS, ' + Math.round(ev.bossPct) + '%' : '') : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' + (ev.betterOf === 'boss' ? ' (boss alone)' : '') : ''));
+  lines.push(whole(ev.dps) + ' DPS' + (num(ev.simDps) > 0 ? ', ' + Math.round(num(ev.pct)) + '% of the sim (' + whole(ev.simDps) + (ev.gearNote ? ', its usual gear' : '') + ')' + (adds ? ' with adds; on the boss alone ' + whole(ev.bossDps) + ' DPS, ' + Math.round(ev.bossPct) + '%' : '') : '') + (isNum(ev.better) ? ', better than ' + Math.round(ev.better) + '% of its fights' + (ev.betterOf === 'boss' ? ' (boss alone)' : '') : ''));
   const sc = arr(A.scores).filter(s => s && isNum(s.score));
   if (sc.length) lines.push('Scores: ' + sc.map(s => s.title + ' ' + s.score).join(', '));
   if (A.split) lines.push(cut(String(A.split.text).replace(/\n/g, ' '), 560) + (arr(A.split.reasons).length ? ' ' + chatText(A.split.reasons[0], 160) : ''));

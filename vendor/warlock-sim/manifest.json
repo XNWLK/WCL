@@ -1,9 +1,9 @@
 {
     "source":  "Xn\u0027s Forever Warlock Sim",
-    "commit":  "d00e5b2",
-    "subject":  "v262: Health Funnel and Sacrifice +25% (December hotfixes); no DPS changes",
+    "commit":  "c22ea92",
+    "subject":  "v286: Premier cloaks and insignias are Phase 1",
     "uncommittedChanges":  false,
-    "synced":  "2026-12-14 01:15",
+    "synced":  "2026-12-22 00:34",
     "files":  [
                   "data/consumables.js",
                   "data/config.js",

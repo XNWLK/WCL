@@ -381,6 +381,12 @@ step('damage on adds: the boss alone next to the sim', () => {
   const t = ev(new Fight(100).fill(98).fill(100, { target: ADD }).done(), s); assert(t.betterOf === 'all' && t.pctNote === '', 'a few adds: as it was');
   assert(ev(new Fight(100).fill(100).done(), null).bossPct === null, 'no sim');
 });
+step('gear the sim could not read: said next to the %', () => {
+  const s = simOf({ dps: 1000, busy: 100 }), f = () => new Fight(100).fill(100).done();
+  const bad = ev(f(), Object.assign({}, s, { gearUsed: 'preBis', gearInfo: { known: 5, unknown: [1, 2, 3, 4, 5, 6, 7], enchantsUnknown: 0, otherLevel: 0 } }));
+  assert(bad.gearNote.includes('could not be read (5 items found in the sim\'s list, 7 not)'), bad.gearNote);
+  assert(ev(f(), Object.assign({}, s, { gearUsed: 'log', gearInfo: { known: 15, unknown: [] } })).gearNote === '' && ev(f(), s).gearNote === '' && ev(f(), null).gearNote === '', 'read, not asked, or no sim: nothing');
+});
 step('DoTs put on again by the boss, and Banes cast again for Amplify Curse, are no early recasts', () => {
   const s = simOf({ dps: 3000, busy: 100, uptime: { corruption: 95, baneOfAgony: 95 } });
   // the boss renews your Corruption at 10 s (no cast of yours): nothing lost by you

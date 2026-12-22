@@ -30,7 +30,8 @@ const FIGHT_FIELDS = `id name encounterID originalEncounterID startTime endTime 
       bossPercentage fightPercentage friendlyPlayers inProgress
       enemyNPCs { gameID id instanceCount groupCount petOwner }
       friendlyPets { gameID id instanceCount groupCount petOwner }
-      dungeonPulls { id name encounterID startTime endTime kill }`;
+      dungeonPulls { id name encounterID startTime endTime kill }
+      gameZone { id name }`;
 
 // Used when the API no longer knows one of the fields above.
 const FIGHT_FIELDS_SMALL = `id name encounterID startTime endTime kill difficulty size bossPercentage
