@@ -134,19 +134,22 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   };
   // gear and buffs are known from the start of a dungeon run on
   const runFrom = Math.max(0, Math.min(...picked.map((f) => num(f.runStart) ?? f.start)) - PRE_MS);
-  // one fight: the plain time range, so that casts just before the pull are in it; several: only those fights
+  // one fight: the plain time range; several: only those fights. The API then leaves out everything before each pull (seen on a
+  // real raid: a Searing Pain begun 1 s before the pull came as an instant cast), so casts and buffs (small lists) ask for the
+  // whole time range, as one fight does; split() keeps 3 s before each pull and drops the rest.
   if (numbers.length > 1) range.fightIDs = numbers;
+  const whole = (params) => { const o = { ...range, ...params }; delete o.fightIDs; return o; };
 
   let done = 0;
   let total = 7;
   let count = 0;
   let failed = false;
   const tell = (label) => { if (onProgress && !failed) onProgress({ done, total, label, events: count }); };
-  const load = async (label, params) => {
+  const load = async (label, params, prePull = false) => {
     if (failed) return [];
     tell(label);
     let before = 0;
-    const list = await api.events(rep.game, rep.code, { ...range, ...params }, (n) => { count += n - before; before = n; tell(label); });
+    const list = await api.events(rep.game, rep.code, prePull ? whole(params) : { ...range, ...params }, (n) => { count += n - before; before = n; tell(label); });
     done++;
     tell(label);
     return list;
@@ -157,7 +160,7 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
 
   const steps = {
     // casts of the own demons stay in, if the API sends any
-    casts: async () => (await load('Casts', { dataType: 'Casts', sourceID: playerId, includeResources: true }))
+    casts: async () => (await load('Casts', { dataType: 'Casts', sourceID: playerId, includeResources: true }, true))
       .filter((e) => !validEvent(e) || sourceOf(e) === playerId || isPet(sourceOf(e))),
     damage: loadDamage,
     // other players' lines (if the API sends any) stay in: buildRecord keeps the own ones and looks for another Curse of the Elements
@@ -187,7 +190,7 @@ export async function loadRecords(api, rep, fights, playerId, onProgress, deps =
   }
 
   async function loadBuffs() {
-    const list = await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', targetID: playerId, startTime: runFrom });
+    const list = await load('Buffs', { dataType: 'Buffs', hostilityType: 'Friendlies', targetID: playerId, startTime: runFrom }, true);
     return list.filter((e) => !validEvent(e) || targetOf(e) === playerId);
   }
 

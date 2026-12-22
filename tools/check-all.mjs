@@ -480,7 +480,12 @@ const expect = {
   async worldBuff(o, t) {
     const x = one(o), b = await buffsOf(x, t, 'log');
     // the sim knows the world buff since v268 (its hidden auras 1304678 / 1304594 are on js/buffs.js); the dummy's blessing it does not
-    t.ok(b.consumables.includes('worldBuff') && !b.unknown.some((n) => /Might of Stormwind|Warchief/.test(n)) && x.sim.buffsUsed.some((n) => /Warchief/.test(n)), 'world buff: ' + b.consumables.join(', '));
+    // it has no effect in a raid instance: not counted in a raid fight (said so), counted in a group of 5
+    const raid = Number(x.record.size) > 5, five = (await modules()).buffs.buffsFrom(Object.assign({}, x.record, { size: 5 }));
+    t.ok(!b.unknown.some((n) => /Might of Stormwind|Warchief/.test(n)), 'the world buff is known');
+    t.ok(raid ? !b.consumables.includes('worldBuff') && b.notes.some((n) => /no effect in a raid instance/.test(n)) && !x.sim.buffsUsed.some((n) => /Warchief/.test(n))
+      : b.consumables.includes('worldBuff') && x.sim.buffsUsed.some((n) => /Warchief/.test(n)), 'world buff in a fight of ' + x.record.size + ': ' + b.consumables.join(', '));
+    t.ok(five.consumables.includes('worldBuff'), 'world buff in a group of 5: ' + five.consumables.join(', '));
     t.ok(b.unknown.some((n) => /Training Dummy/.test(n)) && b.unknown.some((n) => /Arcane Elixir/.test(n)), 'unknown: ' + b.unknown.join(', '));
     t.ok(!b.unknown.includes('Demon Armor'), 'your own Demon Armor is listed as unknown');
     t.say('unknown: ' + b.unknown.join(', '));

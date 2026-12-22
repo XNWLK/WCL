@@ -43,6 +43,15 @@ const short = (v) => JSON.stringify(v).replace(/"code":"[^"]*",?/, '').slice(0, 
 function savedFetch(saved, misses, calls) {
   const answers = new Map();
   for (const r of saved.requests) answers.set(keyOf(r.body), r);
+  // casts and buffs are asked for over the whole range since 2026-12-22 (nothing before the pulls is lost); answers saved
+  // before that were asked with fightIDs: they stand in (without what lay before the pulls)
+  for (const r of saved.requests) {
+    const v = r.body.variables || {};
+    if (!v.fightIDs || !['Casts', 'Buffs'].includes(v.dataType)) continue;
+    const o = { ...v }; delete o.fightIDs;
+    const k = keyOf({ query: r.body.query, variables: o });
+    if (!answers.has(k)) answers.set(k, r);
+  }
   return async (url, init) => {
     const body = JSON.parse(init.body);
     calls.push(body.variables);

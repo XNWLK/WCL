@@ -839,7 +839,9 @@ function eventApi(all, { debuffsBySource = true, buffsByTarget = true, petsInPla
     log,
     events: async (game, code, p, onPage) => {
       log.push(p);
-      let out = all.filter((e) => e === null || typeof e.timestamp !== 'number' || (e.timestamp >= p.startTime && e.timestamp <= p.endTime && (!p.fightIDs || p.fightIDs.includes(e.fight))));
+      // as the real API: with fightIDs only what lies inside those fights, nothing before their pulls
+      const inFight = (e) => !p.fightIDs || rep.fights.some((f) => p.fightIDs.includes(f.reportFight) && e.timestamp >= f.start && e.timestamp <= f.end);
+      let out = all.filter((e) => e === null || typeof e.timestamp !== 'number' || (e.timestamp >= p.startTime && e.timestamp <= p.endTime && inFight(e)));
       const type = (...t) => out.filter((e) => e && t.includes(e.type));
       const src = (l) => (p.sourceID ? l.filter((e) => e.sourceID === p.sourceID || (petsInPlayer && p.sourceID === 1 && e.sourceID === 20)) : l);
       if (p.filterExpression) { if (p.dataType === 'All') out = type('applydebuff', 'removedebuff', 'refreshdebuff'); else out = []; } else if (p.dataType === 'Casts') out = src(type('cast', 'begincast'));
@@ -869,7 +871,8 @@ const night = [
   const perKind = {};
   for (const p of api.log) { const k = p.dataType + (p.hostilityType || '') + (p.sourceID || ''); perKind[k] = (perKind[k] || 0) + 1; }
   ok(Object.values(perKind).every((n) => n === 1), 'one request per kind for all fights: ' + JSON.stringify(perKind));
-  ok(api.log.every((p) => JSON.stringify(p.fightIDs) === '[2,3]' && p.startTime === 95000 && p.endTime === 350000), 'range and fights of every request');
+  const plain = (p) => p.dataType === 'Casts' || p.dataType === 'Buffs';
+  ok(api.log.every((p) => (plain(p) ? p.fightIDs === undefined : JSON.stringify(p.fightIDs) === '[2,3]') && p.startTime === 95000 && p.endTime === 350000), 'range and fights of every request; casts and buffs over the whole range');
   ok(api.log.find((p) => p.dataType === 'Casts').includeResources === true, 'casts with resources');
   same(api.log.filter((p) => p.dataType === 'DamageDone').map((p) => p.sourceID), [1, 20], 'demon of the fights only');
   ok(steps.every((s) => s.done <= s.total) && steps[steps.length - 1].done === steps[steps.length - 1].total, 'progress');
